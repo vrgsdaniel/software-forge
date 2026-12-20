@@ -49,3 +49,86 @@ test('success requires Orca to confirm both focus and the target', async () => {
   await expect(wrongTab.open('worker', 'terminal')).rejects.toThrow('did not confirm focus');
   await expect(notNavigated.open('worker', 'terminal')).rejects.toThrow('did not confirm focus');
 });
+
+test('only an unambiguous matching agent and live pane establish activity', () => {
+  for (const invalid of [
+    { ...pane, connected: false }, { ...pane, orphaned: true }, { ...pane, verdict: 'dead' },
+    { ...pane, agentIdentity: 'other' }, { ...pane, handle: '' }, { ...pane, worktreeId: 'other' },
+  ]) {
+    expect(unitView(unit, worktree, [agent], [invalid])).toMatchObject({ activity: 'unknown', canOpenTerminal: false });
+  }
+  for (const agents of [
+    [agent, agent], [{ ...agent, kind: 'chat' }], [{ ...agent, agent: 'other' }],
+    [{ ...agent, paneKey: 'other' }], [{ ...agent, state: 'unrecognized' }],
+  ]) {
+    expect(unitView(unit, worktree, agents, [pane])).toMatchObject({ activity: 'unknown', canOpenTerminal: true });
+  }
+  expect(unitView(unit, undefined, [agent], [pane])).toMatchObject({
+    worktree: null, activity: 'unknown', canOpenTerminal: false, canOpenDiff: false,
+  });
+  for (const state of ['blocked', 'permission']) {
+    expect(unitView(unit, worktree, [{ ...agent, state }], [pane]).activity).toBe('waiting');
+  }
+});
+
+test('snapshot scopes inventory to active project worktrees and queries each only once', async () => {
+  const second = { ...unit, id: 'second', paneKey: 'other:leaf' };
+  const missing = { ...unit, id: 'missing', worktreeId: 'repo::/missing' };
+  const calls: string[][] = [];
+  const adapter = orcaAdapter({ ...config, environment: undefined, units: [unit, second, missing] }, async <T>(args: string[]) => {
+    calls.push(args);
+    switch (args.slice(0, 2).join(' ')) {
+      case 'worktree list': return { worktrees: [worktree, { ...worktree, id: missing.worktreeId, isArchived: true }] } as T;
+      case 'agent list': return { agents: [agent] } as T;
+      case 'terminal list': return { terminals: [pane] } as T;
+      default: throw new Error(`Unexpected operation ${args.join(' ')}`);
+    }
+  });
+  const rows = await adapter.snapshot();
+  expect(rows.map(row => [row.id, row.activity, row.canOpenDiff])).toEqual([
+    ['worker', 'waiting', true], ['second', 'unknown', true], ['missing', 'unknown', false],
+  ]);
+  expect(calls.filter(args => args[0] === 'terminal')).toEqual([
+    ['terminal', 'list', '--worktree', `id:${worktree.id}`, '--environment', 'local', '--json'],
+  ]);
+  expect(calls).toContainEqual(['worktree', 'list', '--repo', 'id:repo', '--environment', 'local', '--json']);
+});
+
+test('open rejects unenrolled units and unavailable worktrees before navigating', async () => {
+  const calls: string[][] = [];
+  const adapter = orcaAdapter(config, async <T>(args: string[]) => {
+    calls.push(args);
+    return { worktrees: [{ ...worktree, repoId: 'other' }, { ...worktree, isArchived: true }] } as T;
+  });
+  await expect(adapter.open('stranger', 'diff')).rejects.toThrow('Unit not enrolled');
+  expect(calls).toEqual([]);
+  await expect(adapter.open('worker', 'terminal')).rejects.toThrow('worktree is not available');
+  expect(calls.map(args => args.slice(0, 2))).toEqual([['worktree', 'list']]);
+});
+
+test('diff navigation verifies the worktree and reports only opened files', async () => {
+  const calls: string[][] = [];
+  let result = { worktree: `id:${worktree.id}`, opened: [{ opened: true }, { opened: false }, { opened: true }] };
+  const adapter = orcaAdapter(config, async <T>(args: string[]) => {
+    calls.push(args);
+    if (args[0] === 'worktree') return { worktrees: [worktree] } as T;
+    return result as T;
+  });
+  expect(await adapter.open('worker', 'diff')).toBe('Orca opened 2 changed-file diffs.');
+  expect(calls[1]).toEqual(['file', 'open-changed', '--worktree', `id:${worktree.id}`, '--mode', 'diff', '--focus', '--environment', 'Ubuntu (WSL)', '--json']);
+  result = { ...result, opened: [{ opened: true }] };
+  expect(await adapter.open('worker', 'diff')).toBe('Orca opened 1 changed-file diff.');
+  result = { ...result, opened: [{ opened: false }] };
+  expect(await adapter.open('worker', 'diff')).toBe('Orca opened no diffs in this worktree.');
+  result = { ...result, worktree: 'id:other' };
+  await expect(adapter.open('worker', 'diff')).rejects.toThrow('did not confirm the requested diff worktree');
+});
+
+test('terminal focus rejects a receipt for a different handle or worktree', async () => {
+  for (const receipt of [
+    { ...pane, handle: 'old-handle', navigated: true },
+    { ...pane, worktreeId: 'other', navigated: true },
+  ]) {
+    await expect(runtime([pane], receipt).open('worker', 'terminal')).rejects.toThrow('did not confirm focus');
+  }
+});

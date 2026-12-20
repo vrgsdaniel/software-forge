@@ -1,24 +1,12 @@
-import { orcaAdapter, orcaCommand, unitView, type Config, type Unit, type UnitView } from './orca';
+import { parseLocalConfig } from './config';
+import { orcaAdapter, orcaCommand, unitView, type UnitView } from './orca';
 
 const input = Bun.argv[2];
 if (!input) {
   console.error('Usage: bun run server.ts /path/to/local-config.json');
   process.exit(1);
 }
-const raw = await Bun.file(input).json();
-function nonempty(s: unknown): s is string { return typeof s === 'string' && s.trim().length > 0; }
-function validUnit(u: Unit, project: string) {
-  return u && [u.id, u.label, u.role, u.worktreeId, u.paneKey].every(nonempty) &&
-    ['persistent', 'task'].includes(u.lifetime) && u.worktreeId.startsWith(`${project}::`);
-}
-if (!nonempty(raw?.orca) || (raw.environment != null && !nonempty(raw.environment)) ||
-    !nonempty(raw.project?.id) || !nonempty(raw.project?.label) || !Array.isArray(raw.units) || !raw.units.length ||
-    !raw.units.every((u: Unit) => validUnit(u, raw.project.id)) ||
-    new Set(raw.units.map((u: Unit) => u.id)).size !== raw.units.length ||
-    new Set(raw.units.map((u: Unit) => u.paneKey)).size !== raw.units.length) {
-  throw new Error('Invalid local config. Start from config.example.json; bind unique units to this Orca repo.');
-}
-const config = raw as Config;
+const config = parseLocalConfig(await Bun.file(input).json());
 const orca = orcaAdapter(config, orcaCommand(config.orca));
 const unknown = config.units.map(unit => unitView(unit));
 let observation: { units: UnitView[]; observedAt: number } | null = null;

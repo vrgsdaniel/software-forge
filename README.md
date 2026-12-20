@@ -18,6 +18,24 @@ bun run server.ts "$HOME/.local/state/software-forge/local.json"
 
 Open [http://127.0.0.1:4451](http://127.0.0.1:4451). Select a unit → **Open omp** or **Open diff**. Confirm that Orca shows the same pane or worktree. A new clone or a pane without status evidence may show **Unknown**. The map only marks **Needs you** when Orca reports a waiting/blocked state for that exact live pane. Reading an idle badge does not mean the task is done. To run the adapter checks: `bun test orca.test.ts`.
 
+## Development setup and checks
+
+Install [Bun](https://bun.com/docs/installation) 1.3.5 or newer, then install the pinned development dependencies from the repository root:
+
+```bash
+bun install --frozen-lockfile
+```
+
+Run the project checks from the same directory:
+
+```bash
+bun run lint       # TypeScript and browser JavaScript, including inline prototype scripts
+bun run typecheck  # TypeScript, including tests
+bun test           # all Bun tests (also available as bun run test)
+```
+
+`bun run setup` is an alternative to the frozen install command. The development dependencies are only needed for these checks; the live pilot uses Bun directly as shown above.
+
 ## 1. Set up a real pilot
 
 1. Pick a small personal repo where a task can produce a short diff. Register it in Orca. Keep work repos, their credentials and their existing schedules out of this pilot. Use one host and one Orca runtime first.
