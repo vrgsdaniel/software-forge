@@ -1,0 +1,104 @@
+const $ = id => document.getElementById(id);
+const states = { idle:'Idle', working:'Working', waiting:'Needs you', unknown:'Unknown' };
+let selected;
+let snapshot;
+let signature;
+let busy = false;
+const cards = new Map();
+const alerts = new Map();
+
+function punctuate(unit) {
+  return `${states[unit.activity]} · ${unit.lifetime === 'persistent' ? 'Persistent' : 'Task session'}`;
+}
+function pick(id) {
+  selected = id;
+  $('feedback').textContent = '';
+  renderSelection();
+}
+function renderSelection() {
+  const unit = snapshot?.units.find(row => row.id === selected);
+  for (const [id, card] of cards) card.setAttribute('aria-pressed', String(id === selected));
+  $('unit-heading').textContent = unit?.label ?? 'Select a unit';
+  const badge = $('unit-state');
+  badge.className = 'badge';
+  badge.dataset.activity = unit?.activity ?? 'unknown';
+  badge.textContent = unit ? `${unit.role} · ${punctuate(unit)}` : '';
+  $('worktree').textContent = unit ? (unit.worktree ? `Worktree: ${unit.worktree}` : 'Worktree not confirmed') : '';
+  $('open-terminal').disabled = busy || !unit?.canOpenTerminal;
+  $('open-diff').disabled = busy || !unit?.canOpenDiff;
+}
+function render(floor) {
+  snapshot = floor;
+  $('project').textContent = floor.project;
+  if (!floor.units.some(row => row.id === selected)) selected = floor.units[0]?.id;
+  const needed = new Set();
+  for (const unit of floor.units) {
+    let card = cards.get(unit.id);
+    if (!card) {
+      card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'unit';
+      const title = document.createElement('strong');
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      card.append(title, badge);
+      card.addEventListener('click', () => pick(unit.id));
+      cards.set(unit.id, card);
+      $('units').append(card);
+    }
+    card.firstElementChild.textContent = unit.label;
+    card.lastElementChild.dataset.activity = unit.activity;
+    card.lastElementChild.textContent = punctuate(unit);
+    if (unit.activity !== 'waiting') continue;
+    needed.add(unit.id);
+    if (!alerts.has(unit.id)) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.textContent = unit.label;
+      item.addEventListener('click', () => pick(unit.id));
+      alerts.set(unit.id, item);
+    }
+  }
+  for (const [id, item] of alerts) if (!needed.has(id)) { item.remove(); alerts.delete(id); }
+  if (alerts.size) $('attention').replaceChildren(...alerts.values());
+  else $('attention').textContent = floor.units.every(unit => unit.activity !== 'unknown')
+    ? 'No confirmed requests.' : 'No confirmed requests; some unit states are unknown.';
+  renderSelection();
+}
+async function refresh() {
+  try {
+    const response = await fetch('/api/floor');
+    if (!response.ok) throw new Error();
+    const floor = await response.json();
+    const next = JSON.stringify([floor.project, floor.units, floor.token]);
+    if (signature !== next) { signature = next; render(floor); }
+    $('connection').dataset.source = floor.source;
+    $('connection').textContent = {ready:'Orca connected',connecting:'Connecting to Orca…',unavailable:'Orca not confirmed'}[floor.source];
+  } catch {
+    $('connection').dataset.source = 'unavailable';
+    $('connection').textContent = 'Dashboard disconnected';
+    if (snapshot) render({ ...snapshot, units: snapshot.units.map(unit => ({
+      ...unit, activity:'unknown', canOpenTerminal:false, canOpenDiff:false,
+    })) });
+    signature = undefined;
+  } finally { setTimeout(refresh, 2_500); }
+}
+async function open(action) {
+  if (busy) return;
+  const id = selected;
+  busy = true;
+  renderSelection();
+  $('feedback').textContent = 'Asking Orca…';
+  try {
+    const result = await fetch(`/api/open/${action}?unit=${encodeURIComponent(id)}`, {
+      method:'POST', headers:{ 'x-forge-token':snapshot.token },
+    });
+    const data = await result.json();
+    if (selected === id) $('feedback').textContent = data.error ?? data.message;
+  } catch {
+    if (selected === id) $('feedback').textContent = 'Could not reach the dashboard service.';
+  } finally { busy = false; renderSelection(); }
+}
+$('open-terminal').addEventListener('click', () => open('terminal'));
+$('open-diff').addEventListener('click', () => open('diff'));
+void refresh();

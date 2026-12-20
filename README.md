@@ -4,9 +4,19 @@ Factory Floor is an RTS-style cockpit for personal software projects. Keep nativ
 
 ## Start here
 
-The only runnable artifact today is [prototype.html](prototype.html). Open it directly in a browser; no server or install is required. Try answering the export question, advancing the clock, sending the patch for review, then merging and opening the archive. Its clock, worktrees, transcripts and patches are fictional. Do not wire the demo buttons or timers to a real repo. Keep this file unchanged as an interaction reference while building the live view separately.
+[prototype.html](prototype.html) is the original click-through demo. Open it directly in a browser to try the fictional export job, review handoff, archive and schedule. It does not contact Orca. The live floor described below is separate.
 
-**First real deliverable:** One personal repo, two live Orca-backed omp units, one accurate attention item, and one click from the selected unit to its existing terminal or review diff. No new chat, scheduler or worktree manager.
+The **live pilot** observes one Orca project and explicitly enrolled native omp terminal panes. It lists confirmed requests for attention and can focus a pane or open its current changed-file diffs. It does not send prompts, create worktrees, start schedules, or merge.
+
+Install [Bun](https://bun.com/docs/installation) and prepare an Orca-hosted project with the steps below. Save a copy of [config.example.json](config.example.json) outside Git. Set `orca` to the CLI executable available from the dashboard host: `orca-ide` on a Linux desktop, or the Windows Orca CLI path (a WSL-visible `/mnt/c/…/orca.exe` path if running the dashboard from WSL). For a WSL project, set `environment` to the distro host name reported by `orca host list --json`, usually `Ubuntu (WSL)`. Omit it for the desktop's native local runtime.
+
+Use the repo ID from `orca repo list`, the full worktree ID from `orca worktree list` or `terminal list`, and the `paneKey` returned by `orca agent launch --agent omp --surface terminal --json`. For an existing native terminal, use `tabId:leafId` from `orca terminal list`. Bind the exact pane; if it was replaced, update the local config and restart the service. Structured Orca chats aren’t enrolled by this terminal-only slice.
+
+```bash
+bun run server.ts "$HOME/.local/state/software-forge/local.json"
+```
+
+Open [http://127.0.0.1:4451](http://127.0.0.1:4451). Select a unit → **Open omp** or **Open diff**. Confirm that Orca shows the same pane or worktree. A new clone or a pane without status evidence may show **Unknown**. The map only marks **Needs you** when Orca reports a waiting/blocked state for that exact live pane. Reading an idle badge does not mean the task is done. To run the adapter checks: `bun test orca.test.ts`.
 
 ## 1. Set up a real pilot
 
@@ -33,7 +43,7 @@ The only runnable artifact today is [prototype.html](prototype.html). Open it di
 
 ## 2. Build the first live slice
 
-Install [Bun](https://bun.com/docs/installation) when starting implementation. Use TypeScript, [Bun’s built-in SQLite driver](https://bun.com/docs/runtime/sqlite), plain HTML/CSS and an SVG map. One local service can serve the page and poll Orca’s documented CLI JSON interfaces every few seconds; use a single server-side poller, not one process per browser. Send a current snapshot followed by updates over server-sent events once polling works. Resume a dropped UI connection with a fresh snapshot. The prototype’s clock and scripted replies do not carry over.
+The first slice uses TypeScript on Bun with plain HTML/CSS and a single server-side Orca poller. Local JSON enrollment survives restarts; it is not a task database. Add [Bun SQLite](https://bun.com/docs/runtime/sqlite) once orders need durable task and attempt state. The prototype’s clock and scripted replies do not carry over.
 
 | Authority | Owns | The floor records |
 | --- | --- | --- |

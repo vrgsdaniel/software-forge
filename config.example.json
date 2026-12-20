@@ -1,0 +1,22 @@
+{
+  "orca": "orca-ide",
+  "project": { "id": "example-orca-repo-id", "label": "Personal project" },
+  "units": [
+    {
+      "id": "planner",
+      "label": "Planner",
+      "role": "Project planner",
+      "lifetime": "persistent",
+      "worktreeId": "example-orca-repo-id::/home/example/project",
+      "paneKey": "planner-tab-id:planner-leaf-id"
+    },
+    {
+      "id": "worker",
+      "label": "Patch worker",
+      "role": "Builder",
+      "lifetime": "task",
+      "worktreeId": "example-orca-repo-id::/home/example/worktrees/project/first-task",
+      "paneKey": "worker-tab-id:worker-leaf-id"
+    }
+  ]
+}
