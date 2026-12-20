@@ -13,18 +13,25 @@
     <div><p class="eyebrow">Software Forge / Orca pilot</p><h1>Factory floor</h1></div>
     <output id="connection" role="status">Connecting to Orca…</output>
   </header>
+  <div class="scope">
+    <label for="project-filter">Project</label>
+    <select id="project-filter" aria-describedby="project-hint" disabled><option value="">All projects</option></select>
+    <p id="project-hint" class="note">Select a project to save a draft or open its planner.</p>
+  </div>
   <section class="attention" aria-labelledby="attention-heading">
-    <h2 id="attention-heading">Needs you</h2><div id="attention">Checking agent activity…</div>
+    <h2 id="attention-heading">Needs you</h2>
+    <div id="attention"><span id="attention-status">Checking agent activity…</span><div id="alert-list"></div></div>
   </section>
   <div class="layout">
     <section class="map" aria-labelledby="map-heading">
       <p class="eyebrow">01 / Operations</p>
       <h2 id="map-heading">Project map</h2>
-      <div class="district"><h3 id="project">Enrolled project</h3><div id="units" class="units"></div></div>
+      <div id="districts"></div>
     </section>
     <section class="inspector" aria-labelledby="unit-heading">
       <p class="eyebrow">02 / Selected unit</p>
       <h2 id="unit-heading">Select a unit</h2>
+      <p id="unit-project" class="note"></p>
       <p id="unit-state"></p>
       <p id="worktree"></p>
       <div class="actions">
@@ -38,14 +45,15 @@
     <p class="eyebrow">03 / Handoffs</p>
     <h2 id="orders-heading">Orders</h2>
     <p class="note">Ask the read-only planner for a brief. Review or request changes before approving a worker. For a brief you already have, save it below.</p>
-    <div class="actions"><button id="open-planner" type="button" hidden>Open read-only planner</button><span id="capacity"></span></div>
+    <div class="actions"><button id="open-planner" type="button" disabled>Open read-only planner</button><span id="capacity"></span></div>
     <form id="draft-form">
       <label>Task title <input name="title" maxlength="80" required></label>
       <label>Brief and acceptance criteria <textarea name="brief" maxlength="4000" rows="3" required></textarea></label>
-      <button type="submit">Save draft</button>
+      <button id="save-draft" type="submit" disabled>Save draft</button>
     </form>
     <p id="order-feedback" role="status"></p>
     <div id="task-list"></div>
+    <p id="empty-orders" class="note" hidden>No orders for this selection.</p>
   </section>
   <p class="note">Questions and edits stay in omp and Orca. Worker completion, review and merge are separate decisions.</p>
 </main>

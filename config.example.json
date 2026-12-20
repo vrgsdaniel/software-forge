@@ -1,24 +1,22 @@
 {
   "orca": "orca-ide",
-  "project": { "id": "example-orca-repo-id", "label": "Personal project" },
   "concurrency": 3,
-  "planner": { "unitId": "planner", "sessionId": "fbaedb0c-4311-4c54-ba2d-8899749fb571" },
-  "units": [
+  "projects": [
     {
-      "id": "planner",
-      "label": "Planner",
-      "role": "Project planner",
-      "lifetime": "persistent",
-      "worktreeId": "example-orca-repo-id::/home/example/project",
-      "paneKey": "planner-tab-id:planner-leaf-id"
+      "id": "example-app-repo-id",
+      "label": "Personal project",
+      "planner": {
+        "sessionId": "fbaedb0c-4311-4c54-ba2d-8899749fb571",
+        "worktreeId": "example-app-repo-id::/home/example/project"
+      }
     },
     {
-      "id": "worker",
-      "label": "Patch worker",
-      "role": "Builder",
-      "lifetime": "task",
-      "worktreeId": "example-orca-repo-id::/home/example/worktrees/project/first-task",
-      "paneKey": "worker-tab-id:worker-leaf-id"
+      "id": "example-forge-repo-id",
+      "label": "Software Forge",
+      "planner": {
+        "sessionId": "8b5a56bf-fd54-4be2-8886-0d65904b2cf5",
+        "worktreeId": "example-forge-repo-id::/home/example/software-forge"
+      }
     }
   ]
 }

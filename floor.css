@@ -13,9 +13,13 @@ header,.attention,.actions { display:flex; align-items:center; gap:.7rem; flex-w
 header { justify-content:space-between; margin-bottom:1.1rem; }
 output { color:var(--green); }
 output[data-source="unavailable"] { color:var(--rust); }
+.scope { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; margin-bottom:.8rem; }
+.scope .note { margin:0; }
+.scope select { max-width:100%; padding:.35rem .65rem; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:.4rem; font:inherit; }
 .attention { background:#29281e; border:1px solid #66573a; border-radius:.6rem; padding:.7rem .85rem; margin-bottom:.8rem; }
 .attention h2 { font:700 1rem system-ui,sans-serif; color:var(--gold); }
-#attention { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; color:var(--muted); }
+#attention,#alert-list { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; color:var(--muted); }
+#attention-status:empty,#alert-list:empty { display:none; }
 .layout { display:grid; grid-template-columns:minmax(0,2fr) minmax(17rem,1fr); gap:.8rem; }
 .map,.inspector { min-width:0; border:1px solid var(--line); border-radius:.65rem; padding:1.05rem; background:var(--panel); }
 .map { min-height:18rem; background:repeating-linear-gradient(45deg,transparent 0 23px,#bdd4a118 24px,transparent 25px 48px),repeating-linear-gradient(-45deg,transparent 0 23px,#bdd4a116 24px,transparent 25px 48px),radial-gradient(ellipse at 60% 0%,#324533,#202c25 75%); }
@@ -24,7 +28,7 @@ output[data-source="unavailable"] { color:var(--rust); }
 button { font:inherit; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:.4rem; cursor:pointer; padding:.35rem .65rem; text-align:left; }
 button:hover:not(:disabled) { background:#344738; }
 button:disabled { opacity:.55; cursor:not-allowed; }
-button:focus-visible { outline:2px solid var(--gold); outline-offset:3px; }
+button:focus-visible,select:focus-visible { outline:2px solid var(--gold); outline-offset:3px; }
 .unit { min-height:4rem; overflow-wrap:anywhere; }
 .unit strong { display:block; }
 .unit[aria-pressed="true"] { border-color:var(--gold); box-shadow:inset 2px 0 var(--gold); }
