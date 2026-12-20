@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Software Forge — live floor</title>
+  <link rel="stylesheet" href="/floor.css">
+  <script type="module" src="/floor.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <div><p class="eyebrow">Software Forge / Orca pilot</p><h1>Factory floor</h1></div>
+    <output id="connection" role="status">Connecting to Orca…</output>
+  </header>
+  <section class="attention" aria-labelledby="attention-heading">
+    <h2 id="attention-heading">Needs you</h2><div id="attention">Checking agent activity…</div>
+  </section>
+  <div class="layout">
+    <section class="map" aria-labelledby="map-heading">
+      <p class="eyebrow">01 / Operations</p>
+      <h2 id="map-heading">Project map</h2>
+      <div class="district"><h3 id="project">Enrolled project</h3><div id="units" class="units"></div></div>
+    </section>
+    <section class="inspector" aria-labelledby="unit-heading">
+      <p class="eyebrow">02 / Selected unit</p>
+      <h2 id="unit-heading">Select a unit</h2>
+      <p id="unit-state"></p>
+      <p id="worktree"></p>
+      <div class="actions">
+        <button id="open-terminal" type="button" disabled>Open omp</button>
+        <button id="open-diff" type="button" disabled>Open diff</button>
+      </div>
+      <p id="feedback" role="status"></p>
+    </section>
+  </div>
+  <p class="note">Live Orca inventory. Questions and edits stay in omp and Orca; this view only navigates to them.</p>
+</main>
+</body>
+</html>
