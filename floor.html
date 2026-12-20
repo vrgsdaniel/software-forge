@@ -34,7 +34,19 @@
       <p id="feedback" role="status"></p>
     </section>
   </div>
-  <p class="note">Live Orca inventory. Questions and edits stay in omp and Orca; this view only navigates to them.</p>
+  <section class="orders" aria-labelledby="orders-heading">
+    <p class="eyebrow">03 / Handoffs</p>
+    <h2 id="orders-heading">Orders</h2>
+    <p class="note">Paste a brief from the read-only planner. Review the saved draft; approval starts a native omp worker in a new worktree.</p>
+    <form id="draft-form">
+      <label>Task title <input name="title" maxlength="80" required></label>
+      <label>Brief and acceptance criteria <textarea name="brief" maxlength="4000" rows="3" required></textarea></label>
+      <button type="submit">Save draft</button>
+    </form>
+    <p id="order-feedback" role="status"></p>
+    <div id="task-list"></div>
+  </section>
+  <p class="note">Questions and edits stay in omp and Orca. Worker completion, review and merge are separate decisions.</p>
 </main>
 </body>
 </html>

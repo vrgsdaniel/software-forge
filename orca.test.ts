@@ -132,3 +132,23 @@ test('terminal focus rejects a receipt for a different handle or worktree', asyn
     await expect(runtime([pane], receipt).open('worker', 'terminal')).rejects.toThrow('did not confirm focus');
   }
 });
+
+test('a created pane is not proof that Orca delivered the brief', async () => {
+  let promptOutcome = 'not-delivered';
+  const calls: string[][] = [];
+  const adapter = orcaAdapter(config, async <T>(args: string[]) => {
+    calls.push(args);
+    return {
+      worktree, launch: { worktreeId: worktree.id, outcome: { kind: 'terminal', paneKey: 'tab:leaf' },
+        prompt: { outcome: promptOutcome } },
+    } as T;
+  });
+  const brief = 'Preserve this brief as text; approve it before working.';
+  await expect(adapter.launchWorker('forge-example', brief)).rejects.toThrow('did not confirm the brief handoff');
+  promptOutcome = 'handed-to-terminal';
+  expect(await adapter.launchWorker('forge-example', brief)).toEqual({ worktreeId: worktree.id, paneKey: 'tab:leaf' });
+  expect(calls[1].slice(0, 15)).toEqual([
+    'worktree', 'create', '--repo', 'id:repo', '--name', 'forge-example', '--no-parent',
+    '--setup', 'skip', '--agent', 'omp', '--surface', 'terminal', '--prompt', brief,
+  ]);
+});

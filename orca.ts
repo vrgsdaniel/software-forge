@@ -65,15 +65,15 @@ export function orcaAdapter(config: Config, run: Call) {
   ])).terminals;
 
   return {
-    async snapshot() {
+    async snapshot(units = config.units) {
       const [treeRows, { agents }] = await Promise.all([worktrees(), call<{ agents: Agent[] }>(['agent', 'list'])]);
       const trees = new Map(treeRows.map(w => [w.id, w]));
-      const ids = new Set(config.units.map(u => u.worktreeId).filter(id => trees.has(id)));
+      const ids = new Set(units.map(u => u.worktreeId).filter(id => trees.has(id)));
       const panes = new Map(await Promise.all([...ids].map(async id => [id, await terminals(id)] as const)));
-      return config.units.map(u => unitView(u, trees.get(u.worktreeId), agents, panes.get(u.worktreeId)));
+      return units.map(u => unitView(u, trees.get(u.worktreeId), agents, panes.get(u.worktreeId)));
     },
-    async open(unitId: string, action: 'terminal' | 'diff') {
-      const unit = config.units.find(u => u.id === unitId);
+    async open(unitId: string, action: 'terminal' | 'diff', units = config.units) {
+      const unit = units.find(u => u.id === unitId);
       if (!unit) throw new Error('Unit not enrolled.');
       if (!(await worktrees()).some(w => w.id === unit.worktreeId)) throw new Error('Enrolled worktree is not available in Orca.');
       if (action === 'terminal') {
@@ -95,12 +95,34 @@ export function orcaAdapter(config: Config, run: Call) {
       const count = opened.filter(row => row.opened).length;
       return count ? `Orca opened ${count} changed-file ${count === 1 ? 'diff' : 'diffs'}.` : 'Orca opened no diffs in this worktree.';
     },
+    async launchWorker(name: string, prompt: string) {
+      const result = await call<{
+        worktree?: { id: string; repoId: string };
+        launch?: {
+          worktreeId: string;
+          prompt?: { outcome: string };
+          outcome?: { kind: string; paneKey: string };
+        };
+      }>([
+        'worktree', 'create', '--repo', `id:${config.project.id}`, '--name', name, '--no-parent',
+        '--setup', 'skip', '--agent', 'omp', '--surface', 'terminal', '--prompt', prompt,
+      ]);
+      const { worktree, launch } = result;
+      if (!worktree || worktree.repoId !== config.project.id || !worktree.id.startsWith(`${config.project.id}::`) ||
+          launch?.worktreeId !== worktree.id || launch.outcome?.kind !== 'terminal' ||
+          !launch.outcome.paneKey || launch.prompt?.outcome !== 'handed-to-terminal') {
+        throw new Error('Orca did not confirm the brief handoff to this worker terminal.');
+      }
+      return { worktreeId: worktree.id, paneKey: launch.outcome.paneKey };
+    },
   };
 }
 
 export function orcaCommand(executable: string): Call {
   return async <T>(args: string[]) => {
-    const process = Bun.spawn([executable, ...args], { stdout: 'pipe', stderr: 'ignore', timeout: 10_000 });
+    const process = Bun.spawn([executable, ...args], {
+      stdout: 'pipe', stderr: 'ignore', timeout: args[0] === 'worktree' && args[1] === 'create' ? 45_000 : 10_000,
+    });
     const [exit, text] = await Promise.all([process.exited, new Response(process.stdout).text()]);
     if (exit !== 0) throw new Error(`Orca ${args.slice(0, 2).join(' ')} failed (exit ${exit}).`);
     const reply = JSON.parse(text) as { ok?: boolean; result?: T };
