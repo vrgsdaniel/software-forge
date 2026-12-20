@@ -1,6 +1,8 @@
 {
   "orca": "orca-ide",
   "project": { "id": "example-orca-repo-id", "label": "Personal project" },
+  "concurrency": 3,
+  "planner": { "unitId": "planner", "sessionId": "fbaedb0c-4311-4c54-ba2d-8899749fb571" },
   "units": [
     {
       "id": "planner",

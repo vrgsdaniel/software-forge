@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises';
+
 export type Unit = {
   id: string;
   label: string;
@@ -10,16 +12,19 @@ export type Unit = {
 export type Config = {
   orca: string;
   environment?: string;
+  concurrency?: number;
+  planner?: { unitId: string; sessionId: string };
   project: { id: string; label: string };
   units: Unit[];
 };
 
-type Worktree = { id: string; repoId: string; displayName: string; branch: string; isArchived: boolean };
+type Worktree = { id: string; repoId: string; path: string; displayName: string; branch: string; isArchived: boolean };
 type Agent = { agent: string; kind: string; state: string; worktreeId: string; paneKey: string };
 type Terminal = {
   worktreeId: string; handle: string; tabId: string; leafId: string;
   agentIdentity: string; verdict: string; connected: boolean; orphaned: boolean;
 };
+export type TerminalReceipt = Pick<Terminal, 'handle' | 'tabId'>;
 
 type Status = 'idle' | 'working' | 'waiting' | 'unknown';
 const states: Readonly<Record<string, Status>> = {
@@ -63,17 +68,25 @@ export function orcaAdapter(config: Config, run: Call) {
   const terminals = async (id: string) => (await call<{ terminals: Terminal[] }>([
     'terminal', 'list', '--worktree', `id:${id}`,
   ])).terminals;
+  async function startTerminal(worktree: Worktree, name: string, prepare: (path: string) => string) {
+    if (!(await stat(worktree.path)).isDirectory()) throw new Error('Worktree is not accessible from the inbox host.');
+    const { terminal } = await call<{terminal?: Terminal}>([
+      'terminal', 'create', '--worktree', `id:${worktree.id}`, '--title', name, '--command', prepare(worktree.path),
+    ]);
+    if (!terminal?.handle || !terminal.tabId || terminal.worktreeId !== worktree.id) throw new Error('Unconfirmed omp terminal.');
+    return { worktreeId: worktree.id, terminal };
+  }
 
   return {
-    async snapshot() {
+    async snapshot(units = config.units) {
       const [treeRows, { agents }] = await Promise.all([worktrees(), call<{ agents: Agent[] }>(['agent', 'list'])]);
       const trees = new Map(treeRows.map(w => [w.id, w]));
-      const ids = new Set(config.units.map(u => u.worktreeId).filter(id => trees.has(id)));
+      const ids = new Set(units.map(u => u.worktreeId).filter(id => trees.has(id)));
       const panes = new Map(await Promise.all([...ids].map(async id => [id, await terminals(id)] as const)));
-      return config.units.map(u => unitView(u, trees.get(u.worktreeId), agents, panes.get(u.worktreeId)));
+      return units.map(u => unitView(u, trees.get(u.worktreeId), agents, panes.get(u.worktreeId)));
     },
-    async open(unitId: string, action: 'terminal' | 'diff') {
-      const unit = config.units.find(u => u.id === unitId);
+    async open(unitId: string, action: 'terminal' | 'diff', units = config.units) {
+      const unit = units.find(u => u.id === unitId);
       if (!unit) throw new Error('Unit not enrolled.');
       if (!(await worktrees()).some(w => w.id === unit.worktreeId)) throw new Error('Enrolled worktree is not available in Orca.');
       if (action === 'terminal') {
@@ -95,12 +108,35 @@ export function orcaAdapter(config: Config, run: Call) {
       const count = opened.filter(row => row.opened).length;
       return count ? `Orca opened ${count} changed-file ${count === 1 ? 'diff' : 'diffs'}.` : 'Orca opened no diffs in this worktree.';
     },
+    async launchWorker(name: string, prepare: (path: string) => string) {
+      const { worktree } = await call<{worktree?: Worktree & {path: string}}>([
+        'worktree', 'create', '--repo', `id:${config.project.id}`, '--name', name, '--no-parent', '--setup', 'skip',
+      ]);
+      if (!worktree || worktree.repoId !== config.project.id || !worktree.id.startsWith(`${config.project.id}::`)) {
+        throw new Error('Orca did not confirm a new worktree in the enrolled project.');
+      }
+      return startTerminal(worktree, name, prepare);
+    },
+    async resumeTerminal(worktreeId: string, name: string, prepare: (path: string) => string) {
+      const worktree = (await worktrees()).find(w => w.id === worktreeId);
+      if (!worktree) throw new Error('The original worktree is no longer available.');
+      return startTerminal(worktree, name, prepare);
+    },
+    async resolveWorker(worktreeId: string, issued: TerminalReceipt) {
+      const matches = (await terminals(worktreeId)).filter(t => t.worktreeId === worktreeId &&
+        t.handle === issued.handle && t.tabId === issued.tabId && t.leafId &&
+        t.agentIdentity === 'omp' && t.verdict === 'live' && t.connected && !t.orphaned);
+      if (matches.length !== 1) return null;
+      return { worktreeId, paneKey: `${matches[0].tabId}:${matches[0].leafId}` };
+    },
   };
 }
 
 export function orcaCommand(executable: string): Call {
   return async <T>(args: string[]) => {
-    const process = Bun.spawn([executable, ...args], { stdout: 'pipe', stderr: 'ignore', timeout: 10_000 });
+    const process = Bun.spawn([executable, ...args], {
+      stdout: 'pipe', stderr: 'ignore', timeout: args[0] === 'worktree' && args[1] === 'create' ? 45_000 : 10_000,
+    });
     const [exit, text] = await Promise.all([process.exited, new Response(process.stdout).text()]);
     if (exit !== 0) throw new Error(`Orca ${args.slice(0, 2).join(' ')} failed (exit ${exit}).`);
     const reply = JSON.parse(text) as { ok?: boolean; result?: T };

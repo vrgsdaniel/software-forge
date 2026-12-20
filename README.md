@@ -6,7 +6,7 @@ Factory Floor is an RTS-style cockpit for personal software projects. Keep nativ
 
 [prototype.html](prototype.html) is the original click-through demo. Open it directly in a browser to try the fictional export job, review handoff, archive and schedule. It does not contact Orca. The live floor described below is separate.
 
-The **live pilot** observes one Orca project and explicitly enrolled native omp terminal panes. It lists confirmed requests for attention and can focus a pane or open its current changed-file diffs. It does not send prompts, create worktrees, start schedules, or merge.
+The **live pilot** observes one Orca project and explicitly enrolled native omp terminal panes. It lists confirmed requests for attention, opens the exact pane or changed-file diff, and can dispatch a saved brief after human approval. It does not start schedules or merge.
 
 Install [Bun](https://bun.com/docs/installation) and prepare an Orca-hosted project with the steps below. Save a copy of [config.example.json](config.example.json) outside Git. Set `orca` to the CLI executable available from the dashboard host: `orca-ide` on a Linux desktop, or the Windows Orca CLI path (a WSL-visible `/mnt/c/…/orca.exe` path if running the dashboard from WSL). For a WSL project, set `environment` to the distro host name reported by `orca host list --json`, usually `Ubuntu (WSL)`. Omit it for the desktop's native local runtime.
 
@@ -36,6 +36,15 @@ bun test           # all Bun tests (also available as bun run test)
 
 `bun run setup` is an alternative to the frozen install command. The development dependencies are only needed for these checks; the live pilot uses Bun directly as shown above.
 
+### Plan → approve → hand off
+
+1. Configure `planner.unitId` with a persistent unit and `planner.sessionId` with a new UUID (`uuidgen` or `bun -e 'console.log(crypto.randomUUID())'`). The configured unit provides the project checkout and label; Forge replaces its initial pane binding with the exact managed pane. Run Forge on the same Unix/WSL host that executes omp and holds the worktrees. On WSL, the adapter can still call the Windows Orca CLI. These launchers use Bash and share a local SQLite inbox, not a remote mailbox.
+2. Click **Open read-only planner** and ask for a task brief with acceptance criteria. The planner’s `forge_plan` tool saves it to **Orders**. The planner has inspection and proposal tools, not implementation tools. **Request plan changes** sends feedback to that same planner and disables approval until it submits a new version. **Save draft** is also available for a brief you already have.
+3. **Approve & dispatch** queues that exact version for a fresh native omp worker in a dedicated Orca worktree. There is no fixed pool or lifetime worker limit. `concurrency` (default `3`) limits active assignments; a slot is held until the operator records the handoff or closes an unconfirmed attempt. Setup hooks are skipped. A worker’s turn ending is not evidence that the task is done.
+4. Read the worker’s result in **Open worker** or inspect its diff in Orca. **Record handoff** frees the slot. **Request implementation changes** queues a follow-up to the original conversation and checkout; if the session stopped, Forge checks its native lease and resumes that session when capacity permits. **Close task** hides the worker from the active map without deleting the checkout or conversation. Review and merge separately.
+
+Plans, revisions, approval claims and reports persist in `forge.sqlite` beside the local config. A handed-off inbox message does not prove that the model completed the turn. If launch is unconfirmed, inspect the named worktree in Orca before closing the failed attempt; the factory never silently retries it. Workers started before inbox support are still inspectable, but need manual follow-up in their original terminal. Run `bun test orca.test.ts tasks.test.ts`.
+
 ## 1. Set up a real pilot
 
 1. Pick a small personal repo where a task can produce a short diff. Register it in Orca. Keep work repos, their credentials and their existing schedules out of this pilot. Use one host and one Orca runtime first.
@@ -61,7 +70,7 @@ bun test           # all Bun tests (also available as bun run test)
 
 ## 2. Build the first live slice
 
-The first slice uses TypeScript on Bun with plain HTML/CSS and a single server-side Orca poller. Local JSON enrollment survives restarts; it is not a task database. Add [Bun SQLite](https://bun.com/docs/runtime/sqlite) once orders need durable task and attempt state. The prototype’s clock and scripted replies do not carry over.
+The live floor uses TypeScript on Bun with plain HTML/CSS and a single server-side Orca poller. Local JSON enrollment survives restarts, while [Bun SQLite](https://bun.com/docs/runtime/sqlite) owns draft, approval and handoff state. The prototype’s clock and scripted replies do not carry over.
 
 | Authority | Owns | The floor records |
 | --- | --- | --- |
@@ -88,7 +97,7 @@ Bind only to `127.0.0.1`. Before adding browser-triggered mutations, protect the
 
 ## 3. Add orders and a single scheduled workflow
 
-1. **Dispatch.** A thin omp skill exposes `enqueue`, `delegate`, and `report` through a local CLI/API. The global lead stays a normal omp conversation; the planner stays in its project. Require each order to name the project and acceptance criteria. Persist the task and attempt **before** calling Orca; use a task-specific worktree reference. Save the returned workspace/session IDs and reconcile uncertain launches by inspecting inventory, not by retrying blindly. Limit the pilot to two concurrent task workers.
+1. **Dispatch.** The managed planner proposes and revises briefs, but never approves or implements them. Human approvals are pinned to a plan version, and worker changes reuse the task’s native omp session.
 2. **Attention.** Use observed Orca events first. If they cannot distinguish questions, approvals and idle turns, load one [omp extension](https://github.com/can1357/oh-my-pi/blob/main/docs/extensions.md) for missing lifecycle events and use explicit `report` calls for a user decision, review candidate, or result. Opt in with `omp --extension /absolute/path/to/factory-reporter.ts` **once that module exists**; use [documented project-scoped loading](https://github.com/can1357/oh-my-pi/blob/main/docs/extension-loading.md) when confirmed, not a global hook. The live question remains in omp; the floor links to it. Do not invent a response from transcript text or reject a native omp turn when the floor is down. Deduplicate events and reject late events from superseded attempts.
 3. **Review.** The worker reports its change, tests run and diff/PR link. Give the reviewer the task and exact patch revision. A newer commit invalidates the old review. Open the diff in Orca and let the user merge there; mark merged only from confirmed Git/PR evidence. Archiving a floor card is not permission to stop the session or remove the checkout. Preserve the final report and conversation link.
 4. **Schedule.** Keep one [Orca automation](https://orca.dev/docs/cli/automations) as the clock. Give it a read-only job (e.g. dependency digest) and have it register its run and result with the floor. Start by using **Run now** manually, then enable the cadence. Dedupe on automation ID plus a verified scheduled occurrence or another stable source-run ID. If the installed automation cannot supply a stable identifier or run in the correct context, leave it manual while solving that integration; don’t add a second clock. The report ending is not an implicit merge or code change.

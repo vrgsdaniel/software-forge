@@ -34,4 +34,14 @@ button:focus-visible { outline:2px solid var(--gold); outline-offset:3px; }
 #unit-heading,#worktree,#feedback { overflow-wrap:anywhere; }
 #worktree,#feedback,.note { color:var(--muted); margin-top:.6rem; }
 .actions { margin-top:.8rem; }
+.orders { margin-top:.8rem; border:1px solid var(--line); border-radius:.65rem; padding:1.05rem; background:var(--panel); }
+.orders form { display:grid; gap:.55rem; margin:.8rem 0; }
+.orders form button { justify-self:start; }
+.orders label { display:grid; gap:.25rem; }
+.orders input,.orders textarea { min-width:0; width:100%; padding:.45rem; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:.35rem; font:inherit; }
+.orders textarea { resize:vertical; }
+#task-list { display:grid; gap:.65rem; }
+#task-list article { border:1px solid var(--line); border-radius:.4rem; padding:.75rem; min-width:0; }
+.task-text { white-space:pre-wrap; overflow-wrap:anywhere; margin:.4rem 0; }
+#order-feedback:not(:empty) { color:var(--gold); margin:.6rem 0; }
 @media (max-width:45rem) { .layout { grid-template-columns:1fr; } }
