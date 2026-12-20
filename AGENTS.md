@@ -5,7 +5,7 @@
 - `server.ts` runs the Bun HTTP service, polls Orca for observations, and serves the local dashboard API and static assets.
 - `orca.ts` adapts Orca CLI inventory and navigation into unit views; `orca.test.ts` exercises it with injected CLI responses, without an Orca runtime.
 - `floor.html`, `floor.css`, and `floor.js` are the live dashboard. `prototype.html` is a separate, standalone fictional prototype.
-- Local JSON config enrolls a project and exact terminal panes; `config.example.json` contains synthetic examples. See README for setup and operational details.
+- Local JSON config enrolls Orca projects and exact terminal panes; `config.example.json` contains synthetic examples. See README for setup and operational details.
 
 ## Quality
 
