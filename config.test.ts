@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { parseLocalConfig } from './config';
+import { parseFloorConfig, parseLocalConfig } from './config';
 
 const unit = { id: 'worker', label: 'Worker', role: 'Builder', lifetime: 'task', worktreeId: 'repo::/worktree', paneKey: 'tab:leaf' };
 const config = { orca: 'orca', project: { id: 'repo', label: 'Project' }, units: [unit] };
@@ -30,4 +30,26 @@ test('rejects malformed configuration with the local config error', () => {
     { ...config, units: [unit, { ...unit, id: 'other' }] },
   ];
   for (const value of invalid) expect(() => parseLocalConfig(value)).toThrow(error);
+});
+
+const planner = {sessionId:'b03831ab-4b55-4e31-95b2-7f38e89500aa',worktreeId:'repo::/example'};
+const second = {...planner, sessionId:'c03831ab-4b55-4e31-95b2-7f38e89500aa',worktreeId:'forge::/example'};
+const capple = {id:'repo',label:'Capple',planner};
+const forge = {id:'forge',label:'Software Forge',planner:second};
+
+test('enrolls two projects with independent planner sessions and a single capacity limit', () => {
+  const parsed = parseFloorConfig({orca:'orca',environment:'WSL',concurrency:5,projects:[capple, {...forge,environment:'local'}]});
+  expect(parsed.concurrency).toBe(5);
+  expect(parsed.projects.map(entry => [entry.orca.project.id, entry.orca.environment, entry.planner?.sessionId])).toEqual([
+    ['repo','WSL',planner.sessionId], ['forge','local',second.sessionId],
+  ]);
+  expect(parseFloorConfig(config).projects[0]?.orca.project.id).toBe('repo');
+});
+
+test('rejects duplicate enrollment, cross-project bindings and shared planner sessions', () => {
+  for (const projects of [
+    [capple,capple], [capple,{...forge,planner}], [capple,{...forge,planner:{...second,sessionId:planner.sessionId}}],
+    [capple,{...forge,units:[unit]}],
+  ]) expect(() => parseFloorConfig({orca:'orca',projects})).toThrow();
+  expect(() => parseFloorConfig({orca:'orca',concurrency:0,projects:[capple,forge]})).toThrow('concurrency');
 });

@@ -1,46 +1,181 @@
 import { Database } from 'bun:sqlite';
-import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent';
 import { taskQueue } from './tasks';
+import { readWorkerCredentials } from './worker-access';
 
-export default function forgeInbox(pi: ExtensionAPI) {
-  const { FORGE_DB: file, FORGE_PROJECT: project, FORGE_SEAT: seat, FORGE_ROLE: role } = process.env;
-  if (!file || !project || !seat || (role !== 'planner' && role !== 'worker')) return;
+// omp supplies these APIs at runtime; only declare what this extension uses.
+interface InboxContext {
+  agent: { kind: string };
+  sessionManager: { getSessionId(): string };
+  cwd: string;
+  isIdle(): boolean;
+  hasPendingMessages(): boolean;
+  ui: { notify(message: string, level: 'warning'): void };
+}
+interface ZodString {
+  min(length: number): this;
+  max(length: number): this;
+  optional(): unknown;
+}
+interface ZodNumber {
+  int(): this;
+  positive(): this;
+  optional(): unknown;
+}
+interface InboxAPI {
+  on(event: 'session_start' | 'session_shutdown',
+    handler: (event: unknown, ctx: InboxContext) => void | Promise<void>): void;
+  on(event: 'tool_call',
+    handler: (event: { toolName: string }) => void | { block: true; reason: string }): void;
+  setActiveTools(tools: string[]): void | Promise<void>;
+  sendUserMessage(text: string, options: { deliverAs: 'followUp'; attribution: 'agent' }): void | Promise<void>;
+  zod: {
+    string(): ZodString;
+    number(): ZodNumber;
+    object(properties: Record<string, unknown>): unknown;
+  };
+  registerTool(tool: {
+    name: string;
+    label: string;
+    description: string;
+    parameters: unknown;
+    execute(id: string, args: { title: string; brief: string; taskId?: string; version?: number },
+      signal: unknown, update: unknown, ctx: InboxContext): Promise<{
+      content: { type: 'text'; text: string }[];
+      details: Record<string, unknown>;
+    }>;
+  }): void;
+}
+
+const pollInterval = 2_000;
+type WorkerMessage = { id: number; text: string };
+
+function workerInbox(pi: InboxAPI, seat: string, file: string) {
+  let stop: (() => void) | undefined;
+  pi.on('session_start', (_event, ctx) => {
+    if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || stop) return;
+    let credentials;
+    try { credentials = readWorkerCredentials(file); }
+    catch {
+      ctx.ui.notify('Forge inbox: worker credentials could not be loaded.', 'warning');
+      return;
+    }
+    const { session, path, origin, token } = credentials;
+    if (session !== seat || ctx.cwd !== path) return;
+
+    const controller = new AbortController();
+    const bound = () => !controller.signal.aborted && ctx.agent.kind === 'main' &&
+      ctx.sessionManager.getSessionId() === session && ctx.cwd === path;
+    let delivering = false;
+    const idle = () => !delivering && ctx.isIdle() && !ctx.hasPendingMessages();
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+    const post = (order: 'pull' | 'ack', fields: { ready: boolean } | { messageId: number }) =>
+      fetch(`${origin}/api/inbox/${order}`, {
+        method: 'POST', headers, redirect: 'error',
+        body: JSON.stringify({ session, cwd: path, ...fields }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]),
+      });
+
+    async function handoff(message: WorkerMessage) {
+      delivering = true;
+      try {
+        await pi.sendUserMessage(message.text, { deliverAs: 'followUp', attribution: 'agent' });
+        if (!bound()) return;
+        const ack = await post('ack', { messageId: message.id });
+        if (!ack.ok) throw new Error('Worker inbox acknowledgment failed.');
+      } catch {
+        if (bound()) ctx.ui.notify('Forge inbox: worker delivery is unconfirmed.', 'warning');
+      } finally { delivering = false; }
+    }
+
+    let pending: WorkerMessage | null = null;
+    let running = false;
+    let warned = false;
+    async function poll() {
+      if (running || !bound()) return;
+      running = true;
+      try {
+        const ready = pending === null && idle();
+        const response = await post('pull', { ready });
+        if (!response.ok) throw new Error('Worker inbox pull failed.');
+        const { message }: { message: WorkerMessage | null } = await response.json();
+        if (message !== null && (!ready || !message || !Number.isSafeInteger(message.id) || typeof message.text !== 'string')) {
+          throw new Error('Unexpected worker inbox response.');
+        }
+        pending ??= message;
+        if (pending && bound() && idle()) {
+          // A claim received just as the worker became busy waits locally, but is never replayed.
+          const claimed = pending;
+          pending = null;
+          void handoff(claimed);
+        }
+        warned = false;
+      } catch {
+        if (bound() && !warned) {
+          warned = true;
+          ctx.ui.notify('Forge inbox: worker inbox communication failed; any delivery in flight is unconfirmed.', 'warning');
+        }
+      } finally { running = false; }
+    }
+    const timer = setInterval(() => { void poll(); }, pollInterval);
+    timer.unref();
+    stop = () => { clearInterval(timer); controller.abort(); };
+    void poll();
+  });
+  pi.on('session_shutdown', (_event, ctx) => {
+    if (ctx.agent.kind !== 'main') return;
+    stop?.();
+    stop = undefined;
+  });
+}
+
+export default function forgeInbox(pi: InboxAPI) {
+  const { FORGE_SEAT: seat, FORGE_ROLE: role } = process.env;
+  if (!seat) return;
+  if (role === 'worker') {
+    const file = process.env.FORGE_WORKER_CREDENTIALS;
+    if (file) workerInbox(pi, seat, file);
+    return;
+  }
+  const { FORGE_DB: file, FORGE_PROJECT: project } = process.env;
+  if (role !== 'planner' || !file || !project) return;
   const allowed = ['read', 'grep', 'glob', 'forge_plan'];
   let db: Database | undefined;
+  let path: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   let running = false;
-  if (role === 'planner') {
-    pi.on('tool_call', event => {
-      if (!allowed.includes(event.toolName)) return { block: true, reason: 'Software Forge planners can inspect and propose plans, not implement them.' };
-    });
-    const z = pi.zod;
-    pi.registerTool({
-      name: 'forge_plan', label: 'Propose plan',
-      description: 'Save a title and brief with acceptance criteria for human approval. For revisions include the exact task ID and version from its feedback.',
-      parameters: z.object({ title: z.string().min(1).max(80), brief: z.string().min(1).max(4000),
-        taskId: z.string().optional(), version: z.number().int().positive().optional() }),
-      async execute(_id, args, _signal, _update, ctx) {
-        if (!db || ctx.sessionManager.getSessionId() !== seat) throw new Error('This conversation is not the enrolled planner.');
-        const title = args.title.trim(), brief = args.brief.trim();
-        if (!title || !brief) throw new Error('Title and brief are required.');
-        const queue = taskQueue(db, project);
-        if (args.taskId != null || args.version != null) {
-          if (!args.taskId || !args.version || !queue.revise(args.taskId, args.version, title, brief, seat)) {
-            throw new Error('Revision no longer matches an outstanding request for this planner.');
-          }
-        } else queue.save(title, brief, seat);
-        return { content: [{ type: 'text', text: 'Plan saved for approval in Factory Floor. No worker was started.' }], details: {} };
-      },
-    });
-  }
+  pi.on('tool_call', event => {
+    if (!allowed.includes(event.toolName)) return { block: true, reason: 'Software Forge planners can inspect and propose plans, not implement them.' };
+  });
+  const z = pi.zod;
+  pi.registerTool({
+    name: 'forge_plan', label: 'Propose plan',
+    description: 'Save a title and brief with acceptance criteria for human approval. For revisions include the exact task ID and version from its feedback.',
+    parameters: z.object({ title: z.string().min(1).max(80), brief: z.string().min(1).max(4000),
+      taskId: z.string().optional(), version: z.number().int().positive().optional() }),
+    async execute(_id, args, _signal, _update, ctx) {
+      if (!db || ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || ctx.cwd !== path) {
+        throw new Error('This conversation is not the enrolled planner.');
+      }
+      const title = args.title.trim(), brief = args.brief.trim();
+      if (!title || !brief) throw new Error('Title and brief are required.');
+      const queue = taskQueue(db, project);
+      if (args.taskId != null || args.version != null) {
+        if (!args.taskId || !args.version || !queue.revise(args.taskId, args.version, title, brief, seat)) {
+          throw new Error('Revision no longer matches an outstanding request for this planner.');
+        }
+      } else queue.save(title, brief, seat);
+      return { content: [{ type: 'text', text: 'Plan saved for approval in Factory Floor. No worker was started.' }], details: {} };
+    },
+  });
   pi.on('session_start', async (_event, ctx) => {
     if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || timer) return;
-    if (role === 'planner') await pi.setActiveTools(allowed);
+    await pi.setActiveTools(allowed);
     const connection = new Database(file, { create: false });
     connection.run('PRAGMA busy_timeout=1000');
     const identity = connection.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?');
     if (!identity.get(seat, project, ctx.cwd)) { connection.close(); return; }
     db = connection;
+    path = ctx.cwd;
     const heartbeat = connection.query('UPDATE forge_seats SET heartbeat=? WHERE id=? AND project=?');
     const claim = connection.query<{ id:number; text:string }, [string, string]>(`UPDATE forge_mail SET state='claimed'
       WHERE id=(SELECT id FROM forge_mail WHERE seat=? AND state='queued' ORDER BY id LIMIT 1)
@@ -48,7 +183,7 @@ export default function forgeInbox(pi: ExtensionAPI) {
     const received = connection.query("UPDATE forge_mail SET state='handed' WHERE id=? AND state='claimed'");
     heartbeat.run(Date.now(), seat, project);
     timer = setInterval(async () => {
-      if (ctx.sessionManager.getSessionId() !== seat) return;
+      if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || ctx.cwd !== path) return;
       try { heartbeat.run(Date.now(), seat, project); } catch { return; }
       if (running || !ctx.isIdle() || ctx.hasPendingMessages()) return;
       running = true;
@@ -60,7 +195,7 @@ export default function forgeInbox(pi: ExtensionAPI) {
       } catch (error) {
         if (db === connection) ctx.ui.notify(`Forge inbox: ${error instanceof Error ? error.message : 'unconfirmed delivery'}`, 'warning');
       } finally { running = false; }
-    }, 2000);
+    }, pollInterval);
     timer.unref();
   });
   pi.on('session_shutdown', (_event, ctx) => {
@@ -69,6 +204,7 @@ export default function forgeInbox(pi: ExtensionAPI) {
     db?.query('UPDATE forge_seats SET heartbeat=NULL WHERE id=? AND project=?').run(seat, project);
     db?.close();
     db = undefined;
+    path = undefined;
     timer = undefined;
   });
 }

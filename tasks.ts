@@ -81,21 +81,31 @@ export function taskQueue(db: Database, project: string) {
         return true;
       }).immediate();
     },
-    claim(limit: number) {
+    pull(seat: string, path: string, ready: boolean) {
       return db.transaction(() => {
-        db.run(`UPDATE forge_tasks SET state='unconfirmed' WHERE project=? AND state='launching'
-          AND coalesce(approvedAt,createdAt) < ?`, [project, Date.now() - 150_000]);
-        const { count } = db.query<{ count: number }, [string]>(`SELECT count(*) count FROM forge_tasks WHERE project=?
-          AND state IN ('launching','delegated','unconfirmed')`).get(project)!;
-        if (count >= limit) return null;
-        return db.query<Task, [number, string]>(`UPDATE forge_tasks SET state='launching', approvedAt=? WHERE id = (
-          SELECT id FROM forge_tasks WHERE project=? AND state='queued'
-          ORDER BY approvedAt, createdAt, id LIMIT 1
-        ) RETURNING *`).get(Date.now(), project);
+        const touched = db.run('UPDATE forge_seats SET heartbeat=? WHERE project=? AND id=? AND path=?',
+          [Date.now(), project, seat, path]).changes;
+        if (!touched) return undefined;
+        if (!ready) return null;
+        return db.query<{id:number; text:string}, [string, string]>(`UPDATE forge_mail SET state='claimed'
+          WHERE id=(SELECT id FROM forge_mail WHERE seat=? AND state='queued' ORDER BY id LIMIT 1)
+          AND NOT EXISTS (SELECT 1 FROM forge_mail WHERE seat=? AND state='claimed') RETURNING id,text`).get(seat, seat);
       }).immediate();
     },
+    acknowledge(seat: string, path: string, id: number) {
+      return db.run(`UPDATE forge_mail SET state='handed' WHERE id=? AND seat=? AND state='claimed'
+        AND EXISTS (SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?)`,
+        [id, seat, seat, project, path]).changes === 1;
+    },
     seat(id: string, path: string) {
-      db.run('INSERT OR IGNORE INTO forge_seats (id,project,path) VALUES (?,?,?)', [id,project,path]);
+      db.transaction(() => {
+        db.run(`INSERT INTO forge_seats (id,project,path) VALUES (?,?,?)
+          ON CONFLICT(id) DO UPDATE SET heartbeat=NULL
+          WHERE forge_seats.project=excluded.project AND forge_seats.path=excluded.path`, [id,project,path]);
+        if (!db.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?').get(id,project,path)) {
+          throw new Error('Session is already enrolled in another checkout.');
+        }
+      }).immediate();
     },
     isReady: (id: string) => Boolean(db.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND heartbeat>=?').get(id,project,liveSince())),
     get,
@@ -153,9 +163,31 @@ export function taskQueue(db: Database, project: string) {
         return true;
       }).immediate();
     },
-    capacity: () => db.query<{ active:number; queued:number }, [string]>(`SELECT
-      count(CASE WHEN state IN ('launching','delegated','unconfirmed') THEN 1 END) active,
-      count(CASE WHEN state='queued' THEN 1 END) queued FROM forge_tasks WHERE project=?`).get(project)!,
+  };
+}
+
+export function floorQueue(db: Database, projects: string[], limit: number) {
+  const enrolled = JSON.stringify(projects);
+  const capacity = db.query<{active:number; queued:number}, [string]>(`SELECT
+    count(CASE WHEN state IN ('launching','delegated','unconfirmed') THEN 1 END) active,
+    count(CASE WHEN state='queued' THEN 1 END) queued FROM forge_tasks
+    WHERE project IN (SELECT value FROM json_each(?))`);
+  const claim = db.query<Task & {project:string}, [number, string, string]>(`UPDATE forge_tasks
+    SET state='launching', approvedAt=? WHERE id=(
+      SELECT id FROM forge_tasks WHERE state='queued'
+      AND project IN (SELECT value FROM json_each(?)) AND project IN (SELECT value FROM json_each(?))
+      ORDER BY approvedAt, rowid LIMIT 1
+    ) RETURNING *`);
+  return {
+    capacity: () => ({...capacity.get(enrolled)!, limit}),
+    claim: db.transaction((ready: string[]) => {
+      const now = Date.now();
+      db.run(`UPDATE forge_tasks SET state='unconfirmed' WHERE state='launching'
+        AND project IN (SELECT value FROM json_each(?)) AND coalesce(approvedAt,createdAt) < ?`,
+        [enrolled, now - 150_000]);
+      if (capacity.get(enrolled)!.active >= limit) return null;
+      return claim.get(now, enrolled, JSON.stringify(ready));
+    }).immediate,
   };
 }
 
