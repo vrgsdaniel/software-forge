@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import type { Config, TerminalReceipt, Unit } from './orca';
+import type { WorkerAccess } from './worker-access';
 
 type Binding = Pick<Unit, 'worktreeId' | 'paneKey'>;
 interface OrcaDispatch {
@@ -10,7 +11,8 @@ interface OrcaDispatch {
 const shellArg = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 export function dispatchRuntime(config: Config, dbPath: string, orca: OrcaDispatch,
-    seats: { seat(id: string, path: string): void; isReady(id: string): boolean }) {
+    seats: { seat(id: string, path: string): void; isReady(id: string): boolean },
+    access?: Pick<WorkerAccess, 'prepare'>) {
   async function requireFree(session: string) {
     const process = Bun.spawn(['omp', 'session', 'lease', '--json', '--', session], {stdout:'pipe', stderr:'ignore', timeout:5000});
     const [exit, text] = await Promise.all([process.exited, new Response(process.stdout).text()]);
@@ -21,12 +23,16 @@ export function dispatchRuntime(config: Config, dbPath: string, orca: OrcaDispat
     }
   }
   async function start(role: 'planner' | 'worker', session: string, name: string, existing?: string) {
+    const worker = role === 'worker' ? access : undefined;
+    if (role === 'worker' && !worker) throw new Error('Worker inbox transport is not configured.');
     if (existing) await requireFree(session);
     const script = join(import.meta.dir, `${role}.sh`);
-    const args = [script, dbPath, config.project.id, session];
-    if (existing && role === 'worker') args.push('resume');
     const prepare = (path: string) => {
       seats.seat(session, path);
+      const args = worker
+        ? [script, worker.prepare(session, config.project.id, path), session]
+        : [script, dbPath, config.project.id, session];
+      if (existing && role === 'worker') args.push('resume');
       return `exec bash ${args.map(shellArg).join(' ')}`;
     };
     const issued = existing ? await orca.resumeTerminal(existing, name, prepare) : await orca.launchWorker(name, prepare);
