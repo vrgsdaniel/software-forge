@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises';
+
 export type Unit = {
   id: string;
   label: string;
@@ -10,16 +12,19 @@ export type Unit = {
 export type Config = {
   orca: string;
   environment?: string;
+  concurrency?: number;
+  planner?: { unitId: string; sessionId: string };
   project: { id: string; label: string };
   units: Unit[];
 };
 
-type Worktree = { id: string; repoId: string; displayName: string; branch: string; isArchived: boolean };
+type Worktree = { id: string; repoId: string; path: string; displayName: string; branch: string; isArchived: boolean };
 type Agent = { agent: string; kind: string; state: string; worktreeId: string; paneKey: string };
 type Terminal = {
   worktreeId: string; handle: string; tabId: string; leafId: string;
   agentIdentity: string; verdict: string; connected: boolean; orphaned: boolean;
 };
+export type TerminalReceipt = Pick<Terminal, 'handle' | 'tabId'>;
 
 type Status = 'idle' | 'working' | 'waiting' | 'unknown';
 const states: Readonly<Record<string, Status>> = {
@@ -63,6 +68,14 @@ export function orcaAdapter(config: Config, run: Call) {
   const terminals = async (id: string) => (await call<{ terminals: Terminal[] }>([
     'terminal', 'list', '--worktree', `id:${id}`,
   ])).terminals;
+  async function startTerminal(worktree: Worktree, name: string, prepare: (path: string) => string) {
+    if (!(await stat(worktree.path)).isDirectory()) throw new Error('Worktree is not accessible from the inbox host.');
+    const { terminal } = await call<{terminal?: Terminal}>([
+      'terminal', 'create', '--worktree', `id:${worktree.id}`, '--title', name, '--command', prepare(worktree.path),
+    ]);
+    if (!terminal?.handle || !terminal.tabId || terminal.worktreeId !== worktree.id) throw new Error('Unconfirmed omp terminal.');
+    return { worktreeId: worktree.id, terminal };
+  }
 
   return {
     async snapshot(units = config.units) {
@@ -95,25 +108,26 @@ export function orcaAdapter(config: Config, run: Call) {
       const count = opened.filter(row => row.opened).length;
       return count ? `Orca opened ${count} changed-file ${count === 1 ? 'diff' : 'diffs'}.` : 'Orca opened no diffs in this worktree.';
     },
-    async launchWorker(name: string, prompt: string) {
-      const result = await call<{
-        worktree?: { id: string; repoId: string };
-        launch?: {
-          worktreeId: string;
-          prompt?: { outcome: string };
-          outcome?: { kind: string; paneKey: string };
-        };
-      }>([
-        'worktree', 'create', '--repo', `id:${config.project.id}`, '--name', name, '--no-parent',
-        '--setup', 'skip', '--agent', 'omp', '--surface', 'terminal', '--prompt', prompt,
+    async launchWorker(name: string, prepare: (path: string) => string) {
+      const { worktree } = await call<{worktree?: Worktree & {path: string}}>([
+        'worktree', 'create', '--repo', `id:${config.project.id}`, '--name', name, '--no-parent', '--setup', 'skip',
       ]);
-      const { worktree, launch } = result;
-      if (!worktree || worktree.repoId !== config.project.id || !worktree.id.startsWith(`${config.project.id}::`) ||
-          launch?.worktreeId !== worktree.id || launch.outcome?.kind !== 'terminal' ||
-          !launch.outcome.paneKey || launch.prompt?.outcome !== 'handed-to-terminal') {
-        throw new Error('Orca did not confirm the brief handoff to this worker terminal.');
+      if (!worktree || worktree.repoId !== config.project.id || !worktree.id.startsWith(`${config.project.id}::`)) {
+        throw new Error('Orca did not confirm a new worktree in the enrolled project.');
       }
-      return { worktreeId: worktree.id, paneKey: launch.outcome.paneKey };
+      return startTerminal(worktree, name, prepare);
+    },
+    async resumeTerminal(worktreeId: string, name: string, prepare: (path: string) => string) {
+      const worktree = (await worktrees()).find(w => w.id === worktreeId);
+      if (!worktree) throw new Error('The original worktree is no longer available.');
+      return startTerminal(worktree, name, prepare);
+    },
+    async resolveWorker(worktreeId: string, issued: TerminalReceipt) {
+      const matches = (await terminals(worktreeId)).filter(t => t.worktreeId === worktreeId &&
+        t.handle === issued.handle && t.tabId === issued.tabId && t.leafId &&
+        t.agentIdentity === 'omp' && t.verdict === 'live' && t.connected && !t.orphaned);
+      if (matches.length !== 1) return null;
+      return { worktreeId, paneKey: `${matches[0].tabId}:${matches[0].leafId}` };
     },
   };
 }

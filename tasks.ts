@@ -3,42 +3,166 @@ import type { Unit } from './orca';
 
 export type Task = {
   id: string; title: string; brief: string; outcome: string | null;
-  state: 'draft' | 'launching' | 'unconfirmed' | 'delegated' | 'reported';
-  worktreeId: string | null; paneKey: string | null;
+  state: 'draft' | 'revision' | 'queued' | 'launching' | 'unconfirmed' | 'delegated' | 'reported' | 'closed';
+  worktreeId: string | null; paneKey: string | null; seat: string | null;
+  planner: string; revision: number; feedback: string | null;
 };
 
 export function taskQueue(db: Database, project: string) {
-  db.run(`CREATE TABLE IF NOT EXISTS forge_tasks (
-    id TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('draft','launching','unconfirmed','delegated','reported')),
-    worktreeId TEXT, paneKey TEXT, outcome TEXT, createdAt INTEGER NOT NULL
+  db.transaction(() => {
+    if (db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version >= 1) return;
+    const old = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'forge_tasks'").get();
+    if (old) db.run('ALTER TABLE forge_tasks RENAME TO forge_tasks_v0');
+    db.run(`CREATE TABLE forge_tasks (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL, state TEXT NOT NULL,
+      worktreeId TEXT, paneKey TEXT, outcome TEXT, createdAt INTEGER NOT NULL,
+      seat TEXT, planner TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, feedback TEXT, approvedAt INTEGER
+    )`);
+    if (old) {
+      db.run(`INSERT INTO forge_tasks (id, project, title, brief, state, worktreeId, paneKey, outcome, createdAt)
+        SELECT id, project, title, brief, state, worktreeId, paneKey, outcome, createdAt FROM forge_tasks_v0`);
+      db.run('DROP TABLE forge_tasks_v0');
+    }
+    db.run('CREATE INDEX forge_task_project_state ON forge_tasks(project, state, approvedAt)');
+    db.run(`CREATE TABLE forge_history (seq INTEGER PRIMARY KEY, taskId TEXT NOT NULL, label TEXT NOT NULL, text TEXT NOT NULL)`);
+    db.run('CREATE INDEX forge_history_task ON forge_history(taskId)');
+    db.run(`CREATE TABLE forge_seats (id TEXT PRIMARY KEY, project TEXT NOT NULL, path TEXT NOT NULL, heartbeat INTEGER)`);
+    db.run(`CREATE TABLE forge_mail (id INTEGER PRIMARY KEY, seat TEXT NOT NULL, text TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'queued')`);
+    db.run('CREATE INDEX forge_mail_seat_state ON forge_mail(seat, state, id)');
+    db.run('PRAGMA user_version = 1');
+  }).immediate();
+  db.run(`CREATE TABLE IF NOT EXISTS forge_panes (
+    seat TEXT PRIMARY KEY, worktreeId TEXT NOT NULL, paneKey TEXT NOT NULL
   )`);
+
+  const get = (id: string) => db.query<Task, [string, string]>('SELECT * FROM forge_tasks WHERE project = ? AND id = ?').get(project, id);
+  const history = (id: string, label: string, text: string) => db.run('INSERT INTO forge_history(taskId,label,text) VALUES (?,?,?)', [id,label,text]);
+  const mail = (seat: string, text: string) => db.run('INSERT INTO forge_mail (seat,text) VALUES (?,?)', [seat,text]);
+  const liveSince = () => Date.now() - 15_000;
+
   return {
     list: () => db.query<Task, [string]>('SELECT * FROM forge_tasks WHERE project = ? ORDER BY createdAt DESC, id').all(project),
-    save(title: string, brief: string) {
-      const id = crypto.randomUUID();
-      db.run("INSERT INTO forge_tasks (id, project, title, brief, state, createdAt) VALUES (?, ?, ?, ?, 'draft', ?)",
-        [id, project, title, brief, Date.now()]);
-      return id;
+    history: () => db.query<{ taskId:string; label:string; text:string }, [string]>(`SELECT h.taskId,h.label,h.text
+      FROM forge_history h JOIN forge_tasks t ON t.id=h.taskId WHERE t.project=? ORDER BY h.seq DESC`).all(project),
+    save(title: string, brief: string, planner: string) {
+      return db.transaction(() => {
+        const id = crypto.randomUUID();
+        db.run("INSERT INTO forge_tasks (id,project,title,brief,state,createdAt,planner) VALUES (?,?,?,?,'draft',?,?)",
+          [id, project, title, brief, Date.now(), planner]);
+        history(id, 'Plan v1', `${title}\n${brief}`);
+        return id;
+      }).immediate();
     },
-    claim: (id: string) => db.query<Task, [string, string]>(
-      "UPDATE forge_tasks SET state = 'launching' WHERE project = ? AND id = ? AND state = 'draft' RETURNING *",
-    ).get(project, id),
-    finish(id: string, worker: Pick<Task, 'worktreeId' | 'paneKey'> | null) {
-      db.run("UPDATE forge_tasks SET state = ?, worktreeId = ?, paneKey = ? WHERE project = ? AND id = ? AND state = 'launching'",
-        [worker ? 'delegated' : 'unconfirmed', worker?.worktreeId ?? null, worker?.paneKey ?? null, project, id]);
+    requestRevision(id: string, revision: number, feedback: string, planner: string) {
+      return db.transaction(() => {
+        const task = get(id);
+        if (task?.state !== 'draft' || task.revision !== revision || (task.planner && task.planner !== planner)) return false;
+        db.run("UPDATE forge_tasks SET state='revision', planner=?, feedback=? WHERE id=?", [planner, feedback, id]);
+        history(id, `Changes requested on v${revision}`, feedback);
+        if (planner) mail(planner, `Revise Software Forge plan ${id}, version ${revision}. Do not implement it.\n\n${task.title}\n${task.brief}\n\nRequested changes:\n${feedback}\n\nUse forge_plan with this task ID and version to return the revision.`);
+        return true;
+      }).immediate();
     },
-    report: (id: string, outcome: string) => db.run(
-      "UPDATE forge_tasks SET state = 'reported', outcome = ? WHERE project = ? AND id = ? AND state = 'delegated'",
-      [outcome, project, id],
-    ).changes === 1,
+    revise(id: string, revision: number, title: string, brief: string, planner: string) {
+      return db.transaction(() => {
+        const task = get(id);
+        if (task?.state !== 'revision' || task.revision !== revision || task.planner !== planner) return false;
+        db.run("UPDATE forge_tasks SET title=?, brief=?, state='draft', revision=revision+1, feedback=NULL WHERE id=?", [title,brief,id]);
+        history(id, `Plan v${revision + 1}`, `${title}\n${brief}`);
+        return true;
+      }).immediate();
+    },
+    approve(id: string, revision: number) {
+      return db.transaction(() => {
+        if (!db.run("UPDATE forge_tasks SET state='queued', approvedAt=? WHERE project=? AND id=? AND revision=? AND state='draft'",
+          [Date.now(), project, id, revision]).changes) return false;
+        history(id, `Plan v${revision} approved`, 'Queued for a new worker.');
+        return true;
+      }).immediate();
+    },
+    claim(limit: number) {
+      return db.transaction(() => {
+        db.run(`UPDATE forge_tasks SET state='unconfirmed' WHERE project=? AND state='launching'
+          AND coalesce(approvedAt,createdAt) < ?`, [project, Date.now() - 150_000]);
+        const { count } = db.query<{ count: number }, [string]>(`SELECT count(*) count FROM forge_tasks WHERE project=?
+          AND state IN ('launching','delegated','unconfirmed')`).get(project)!;
+        if (count >= limit) return null;
+        return db.query<Task, [number, string]>(`UPDATE forge_tasks SET state='launching', approvedAt=? WHERE id = (
+          SELECT id FROM forge_tasks WHERE project=? AND state='queued'
+          ORDER BY approvedAt, createdAt, id LIMIT 1
+        ) RETURNING *`).get(Date.now(), project);
+      }).immediate();
+    },
+    seat(id: string, path: string) {
+      db.run('INSERT OR IGNORE INTO forge_seats (id,project,path) VALUES (?,?,?)', [id,project,path]);
+    },
+    isReady: (id: string) => Boolean(db.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND heartbeat>=?').get(id,project,liveSince())),
+    get,
+    binding: (id: string) => db.query<{worktreeId:string; paneKey:string}, [string]>(
+      'SELECT worktreeId,paneKey FROM forge_panes WHERE seat=?',
+    ).get(id),
+    bind(id: string, worker: Pick<Task, 'worktreeId' | 'paneKey'>) {
+      db.run('INSERT OR REPLACE INTO forge_panes (seat,worktreeId,paneKey) VALUES (?,?,?)',
+        [id, worker.worktreeId, worker.paneKey]);
+    },
+    mailState: (id: string) => db.query<{state:string}, [string]>(
+      'SELECT state FROM forge_mail WHERE seat=? ORDER BY id DESC LIMIT 1',
+    ).get(id)?.state ?? null,
+    finish(id: string, worker: Pick<Task, 'worktreeId' | 'paneKey'>) {
+      db.transaction(() => {
+        const task = get(id);
+        if (task?.state !== 'launching') throw new Error('Task is not claimed.');
+        const seat = task.seat ?? task.id;
+        const prompt = task.feedback ? `Implementation feedback for ${task.title}:\n\n${task.feedback}`
+          : `Approved Software Forge task: ${task.title}\n\n${task.brief}`;
+        mail(seat, `${prompt}\n\nWork only in this task checkout. Do not commit, push or merge. Report changed files, checks run, and open items in this session.`);
+        db.run("UPDATE forge_tasks SET state='delegated', worktreeId=?, paneKey=?, seat=?, feedback=NULL WHERE id=?",
+          [worker.worktreeId, worker.paneKey, seat, id]);
+        history(id, 'Worker inbox', task.seat ? 'Feedback queued to the existing session.' : 'Approved brief queued to the new worker session.');
+      }).immediate();
+    },
+    fail(id: string, detail: string) {
+      db.transaction(() => {
+        if (db.run("UPDATE forge_tasks SET state='unconfirmed' WHERE project=? AND id=? AND state='launching'", [project,id]).changes) {
+          history(id, 'Handoff unconfirmed', detail);
+        }
+      }).immediate();
+    },
+    feedback(id: string, text: string) {
+      return db.transaction(() => {
+        if (!db.run("UPDATE forge_tasks SET state='queued', feedback=?, approvedAt=? WHERE project=? AND id=? AND state='reported' AND seat IS NOT NULL",
+          [text,Date.now(),project,id]).changes) return false;
+        history(id, 'Implementation changes requested', text);
+        return true;
+      }).immediate();
+    },
+    report(id: string, outcome: string) {
+      return db.transaction(() => {
+        if (!db.run(`UPDATE forge_tasks SET state='reported', outcome=? WHERE project=? AND id=? AND state='delegated'
+          AND (seat IS NULL OR 'handed' = (SELECT state FROM forge_mail WHERE seat=forge_tasks.seat ORDER BY id DESC LIMIT 1))`,
+          [outcome,project,id]).changes) return false;
+        history(id, 'Worker handoff', outcome);
+        return true;
+      }).immediate();
+    },
+    close(id: string) {
+      return db.transaction(() => {
+        if (!db.run("UPDATE forge_tasks SET state='closed' WHERE project=? AND id=? AND state IN ('reported','unconfirmed')", [project,id]).changes) return false;
+        history(id, 'Closed', 'Review history and the checkout are retained.');
+        return true;
+      }).immediate();
+    },
+    capacity: () => db.query<{ active:number; queued:number }, [string]>(`SELECT
+      count(CASE WHEN state IN ('launching','delegated','unconfirmed') THEN 1 END) active,
+      count(CASE WHEN state='queued' THEN 1 END) queued FROM forge_tasks WHERE project=?`).get(project)!,
   };
 }
 
 export function workerName(id: string) { return `forge-${id.slice(0, 13)}`; }
 
-export function taskUnits(tasks: Task[]): Unit[] {
-  return tasks.flatMap(task => task.worktreeId && task.paneKey ? [{
+export function taskUnits(tasks: Task[], includeClosed = false): Unit[] {
+  return tasks.flatMap(task => task.worktreeId && task.paneKey && (includeClosed || task.state !== 'closed') ? [{
     id: task.id, label: task.title, role: 'Builder', lifetime: 'task',
     worktreeId: task.worktreeId, paneKey: task.paneKey,
   }] : []);

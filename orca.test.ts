@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { orcaAdapter, unitView, type Config } from './orca';
 
-const worktree = { id: 'repo::/example/pilot', repoId: 'repo', displayName: 'pilot', branch: 'refs/heads/pilot', isArchived: false };
+const worktree = { id: 'repo::/example/pilot', repoId: 'repo', path: import.meta.dir, displayName: 'pilot', branch: 'refs/heads/pilot', isArchived: false };
 const config: Config = {
   orca: 'orca.exe', environment: 'Ubuntu (WSL)', project: { id: 'repo', label: 'Pilot' }, units: [{
     id: 'worker', label: 'Worker', role: 'Builder', lifetime: 'task', worktreeId: worktree.id, paneKey: 'tab:leaf',
@@ -133,22 +133,27 @@ test('terminal focus rejects a receipt for a different handle or worktree', asyn
   }
 });
 
-test('a created pane is not proof that Orca delivered the brief', async () => {
-  let promptOutcome = 'not-delivered';
+test('new work creates a checkout; resume opens only the original checkout and resolves the issued pane', async () => {
   const calls: string[][] = [];
   const adapter = orcaAdapter(config, async <T>(args: string[]) => {
     calls.push(args);
-    return {
-      worktree, launch: { worktreeId: worktree.id, outcome: { kind: 'terminal', paneKey: 'tab:leaf' },
-        prompt: { outcome: promptOutcome } },
-    } as T;
+    switch (args.slice(0, 2).join(' ')) {
+      case 'worktree create': return {worktree} as T;
+      case 'worktree list': return {worktrees:[worktree]} as T;
+      case 'terminal create': return {terminal:{...pane,leafId:null}} as T;
+      case 'terminal list': return {terminals:[{...pane, handle:'other'},pane]} as T;
+      default: throw new Error('Unexpected Orca command.');
+    }
   });
-  const brief = 'Preserve this brief as text; approve it before working.';
-  await expect(adapter.launchWorker('forge-example', brief)).rejects.toThrow('did not confirm the brief handoff');
-  promptOutcome = 'handed-to-terminal';
-  expect(await adapter.launchWorker('forge-example', brief)).toEqual({ worktreeId: worktree.id, paneKey: 'tab:leaf' });
-  expect(calls[1].slice(0, 15)).toEqual([
-    'worktree', 'create', '--repo', 'id:repo', '--name', 'forge-example', '--no-parent',
-    '--setup', 'skip', '--agent', 'omp', '--surface', 'terminal', '--prompt', brief,
-  ]);
+  const created = await adapter.launchWorker('forge-example', path => {
+    expect(path).toBe(worktree.path);
+    return 'exec worker';
+  });
+  expect(calls.filter(args => args[0] === 'worktree' && args[1] === 'create')).toHaveLength(1);
+  expect(await adapter.resolveWorker(created.worktreeId, created.terminal)).toEqual({worktreeId:worktree.id,paneKey:'tab:leaf'});
+  calls.length = 0;
+  const resumed = await adapter.resumeTerminal(worktree.id, 'forge-example', () => 'exec resume');
+  expect(calls.map(args => args.slice(0, 2).join(' '))).toEqual(['worktree list','terminal create']);
+  expect(resumed.worktreeId).toBe(created.worktreeId);
+  expect(await adapter.resolveWorker(worktree.id, {...resumed.terminal, tabId:'wrong'})).toBeNull();
 });
