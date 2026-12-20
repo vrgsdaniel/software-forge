@@ -143,6 +143,27 @@ export default function forgeInbox(pi: InboxAPI) {
   let path: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   let running = false;
+  function connect(ctx: InboxContext) {
+    if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat) {
+      throw new Error('Forge planner session does not match its enrollment. Open the planner from the selected project in Forge.');
+    }
+    if (db && ctx.cwd === path) return db;
+    if (db) throw new Error('Forge planner checkout changed. Reopen the planner from the selected project in Forge.');
+    let connection: Database | undefined;
+    try {
+      connection = new Database(file, { create: false });
+      connection.run('PRAGMA busy_timeout=1000');
+      if (!connection.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?').get(seat, project!, ctx.cwd)) {
+        throw new Error('seat mismatch');
+      }
+    } catch {
+      connection?.close();
+      throw new Error('Forge planner enrollment could not be verified. Check the selected project, planner session and checkout, then reopen the planner from Forge.');
+    }
+    db = connection;
+    path = ctx.cwd;
+    return connection;
+  }
   pi.on('tool_call', event => {
     if (!allowed.includes(event.toolName)) return { block: true, reason: 'Software Forge planners can inspect and propose plans, not implement them.' };
   });
@@ -153,12 +174,10 @@ export default function forgeInbox(pi: InboxAPI) {
     parameters: z.object({ title: z.string().min(1).max(80), brief: z.string().min(1).max(4000),
       taskId: z.string().optional(), version: z.number().int().positive().optional() }),
     async execute(_id, args, _signal, _update, ctx) {
-      if (!db || ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || ctx.cwd !== path) {
-        throw new Error('This conversation is not the enrolled planner.');
-      }
+      const connection = connect(ctx);
       const title = args.title.trim(), brief = args.brief.trim();
       if (!title || !brief) throw new Error('Title and brief are required.');
-      const queue = taskQueue(db, project);
+      const queue = taskQueue(connection, project);
       if (args.taskId != null || args.version != null) {
         if (!args.taskId || !args.version || !queue.revise(args.taskId, args.version, title, brief, seat)) {
           throw new Error('Revision no longer matches an outstanding request for this planner.');
@@ -168,23 +187,28 @@ export default function forgeInbox(pi: InboxAPI) {
     },
   });
   pi.on('session_start', async (_event, ctx) => {
-    if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || timer) return;
-    await pi.setActiveTools(allowed);
-    const connection = new Database(file, { create: false });
-    connection.run('PRAGMA busy_timeout=1000');
-    const identity = connection.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?');
-    if (!identity.get(seat, project, ctx.cwd)) { connection.close(); return; }
-    db = connection;
-    path = ctx.cwd;
-    const heartbeat = connection.query('UPDATE forge_seats SET heartbeat=? WHERE id=? AND project=?');
+    if (timer) return;
+    let connection: Database;
+    try {
+      connection = connect(ctx);
+      await pi.setActiveTools(allowed);
+      const heartbeat = connection.query('UPDATE forge_seats SET heartbeat=? WHERE id=? AND project=? AND path=?');
+      heartbeat.run(Date.now(), seat, project, path!);
+    } catch {
+      db?.close();
+      db = undefined;
+      path = undefined;
+      ctx.ui.notify('Forge planner enrollment failed. Check the selected project, planner session and checkout, then reopen the planner from Forge.', 'warning');
+      return;
+    }
+    const heartbeat = connection.query('UPDATE forge_seats SET heartbeat=? WHERE id=? AND project=? AND path=?');
     const claim = connection.query<{ id:number; text:string }, [string, string]>(`UPDATE forge_mail SET state='claimed'
       WHERE id=(SELECT id FROM forge_mail WHERE seat=? AND state='queued' ORDER BY id LIMIT 1)
       AND NOT EXISTS (SELECT 1 FROM forge_mail WHERE seat=? AND state='claimed') RETURNING id,text`);
     const received = connection.query("UPDATE forge_mail SET state='handed' WHERE id=? AND state='claimed'");
-    heartbeat.run(Date.now(), seat, project);
     timer = setInterval(async () => {
       if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || ctx.cwd !== path) return;
-      try { heartbeat.run(Date.now(), seat, project); } catch { return; }
+      try { heartbeat.run(Date.now(), seat, project, path!); } catch { return; }
       if (running || !ctx.isIdle() || ctx.hasPendingMessages()) return;
       running = true;
       try {

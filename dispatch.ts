@@ -33,7 +33,7 @@ export function dispatchRuntime(config: Config, dbPath: string, orca: OrcaDispat
         ? [script, worker.prepare(session, config.project.id, path), session]
         : [script, dbPath, config.project.id, session];
       if (existing && role === 'worker') args.push('resume');
-      return `exec bash ${args.map(shellArg).join(' ')}`;
+      return `cd -- ${shellArg(path)} && exec bash ${args.map(shellArg).join(' ')}`;
     };
     const issued = existing ? await orca.resumeTerminal(existing, name, prepare) : await orca.launchWorker(name, prepare);
     const deadline = Date.now() + 20_000;
@@ -44,7 +44,7 @@ export function dispatchRuntime(config: Config, dbPath: string, orca: OrcaDispat
       }
       await Bun.sleep(350);
     } while (Date.now() < deadline);
-    throw new Error('Orca did not confirm the exact omp pane and its inbox. Inspect the worktree before retrying.');
+    throw new Error('Orca did not confirm the exact omp pane and its inbox. Check the planner or worker session and checkout in Orca, then reopen it from Forge.');
   }
   return { start };
 }
