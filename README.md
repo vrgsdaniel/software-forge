@@ -1,0 +1,82 @@
+# Software Forge
+
+Factory Floor is an RTS-style cockpit for personal software projects. Keep native omp for conversations and execution, and Orca for worktrees, diffs and schedules. A project is a district; a planner, dispatcher or reviewer is a named role; a worker is a task session. In the live cockpit, selecting a unit will take you to the **same** omp session, not a second chat.
+
+## Start here
+
+The only runnable artifact today is [prototype.html](prototype.html). Open it directly in a browser; no server or install is required. Try answering the export question, advancing the clock, sending the patch for review, then merging and opening the archive. Its clock, worktrees, transcripts and patches are fictional. Do not wire the demo buttons or timers to a real repo. Keep this file unchanged as an interaction reference while building the live view separately.
+
+**First real deliverable:** One personal repo, two live Orca-backed omp units, one accurate attention item, and one click from the selected unit to its existing terminal or review diff. No new chat, scheduler or worktree manager.
+
+## 1. Set up a real pilot
+
+1. Pick a small personal repo where a task can produce a short diff. Register it in Orca. Keep work repos, their credentials and their existing schedules out of this pilot. Use one host and one Orca runtime first.
+2. In Orca, enable the omp agent and agent status hooks; choose CLI mode for omp. Start a persistent planner from Orca’s agent picker, plus a separate task worktree with an omp worker. Use your normal omp tools, model and skills. Test a known approval/question and a settled turn. Check what the installed Orca build actually reports; a terminal agent may not appear in inventory until it first reports, and a quiet terminal is not proof of an idle agent.
+3. Register the [Orca CLI](https://orca.dev/docs/cli/reference#verify-the-runtime). From the host where the dashboard’s adapter will run, check that it sees that exact project, checkout and agent. On WSL/Windows, start with the CLI connected to the desktop that owns the UI; do not assume the WSL side can focus a Windows window. If inventory works but focus does not, keep the metadata collector in WSL only if needed and run the focus action on the desktop-owning host, or keep the whole adapter there. Avoid a cross-host bridge until proven necessary.
+
+   Bash examples; on native Windows use `orca`, and run the equivalent commands in PowerShell. Substitute the repo ID, absolute worktree path and returned terminal handle before running the relevant lines. The last two commands open existing surfaces; the others only inspect them.
+
+   ```bash
+   orca_cli=orca                         # macOS; use orca-ide on Linux
+   omp --version
+   "$orca_cli" status --json
+   "$orca_cli" agent hooks status
+   "$orca_cli" repo list --json
+   "$orca_cli" worktree list --repo 'id:REPO_ID_FROM_REPO_LIST' --json
+   "$orca_cli" agent list --json
+   "$orca_cli" terminal list --worktree 'path:/absolute/path/to/checkout' --json
+   "$orca_cli" terminal switch --terminal 'HANDLE_FROM_TERMINAL_LIST' --json
+   "$orca_cli" file open-changed --worktree 'path:/absolute/path/to/checkout' --mode diff --focus --json
+   ```
+
+4. Treat the jump as a go/no-go check: select the worker while another worktree is active, then focus its terminal and verify the same ongoing conversation and exact checkout. Make a harmless local edit in the pilot so the diff jump has a real target. Verify that focus still works after re-resolving handles on restart. If a chat mode or remote host cannot expose an exact, supported jump, show **Open workspace** or a specific unavailable reason. Don’t use UI scraping or a guessed terminal handle as a fallback.
+
+## 2. Build the first live slice
+
+Install [Bun](https://bun.com/docs/installation) when starting implementation. Use TypeScript, [Bun’s built-in SQLite driver](https://bun.com/docs/runtime/sqlite), plain HTML/CSS and an SVG map. One local service can serve the page and poll Orca’s documented CLI JSON interfaces every few seconds; use a single server-side poller, not one process per browser. Send a current snapshot followed by updates over server-sent events once polling works. Resume a dropped UI connection with a fresh snapshot. The prototype’s clock and scripted replies do not carry over.
+
+| Authority | Owns | The floor records |
+| --- | --- | --- |
+| Orca | Repo/worktree inventory, workspace setup, terminal/editor focus, schedules | Host-qualified repo and worktree IDs, workspace path as a lookup hint, provider identifiers where available |
+| omp | Sessions, approval UX, transcripts, native child agents | Session reference, last observed activity, optional parent session reference; no transcript copies |
+| Factory Floor | Briefs, assignments, decision queue and reports | Stable project, unit, task and attempt IDs; original request link, lifecycle policy, explicit transitions and handoff evidence |
+| Git/PR host | Branch, reviewed revision, CI and merge result | Links and last confirmed facts; the floor does not merge or delete worktrees initially |
+
+A unit is a role, not a PID, and one task can have several attempts. Use `(host, worktree)` and `(host, session)` to join inventory; store Orca and native omp session identifiers separately. Don’t hard-code host-specific names, paths or model IDs into the app. A terminal handle is a short-lived navigation target, not a database key. If a worktree contains several agents and the exact session cannot be identified, surface that ambiguity instead of opening the wrong one.
+
+Use three independent fields in the UI:
+
+| Field | Example values | Rule |
+| --- | --- | --- |
+| Agent activity | `working`, `idle`, `waiting`, `unknown`, `offline` | `idle` needs positive runtime evidence. Missing or stale inventory is `unknown`; confirmed stop is `offline`. |
+| Task state | `queued`, `building`, `needs_decision`, `in_review`, `ready_to_merge`, `done` | Turn completion is not task completion. Review readiness is an explicit handoff. |
+| Unit lifetime | `persistent`, `task_scoped`, `helper` | Keep persistent roles visible when idle; fold helpers under parents; hide archived workers without losing their handoff. |
+
+Keep the prototype’s map and inspector: **Needs you** as a list above the map, then the project districts, then **Orders / Open omp / Open diff**. Have the inspector show a short brief and a real action before adding live transcripts. Use text labels as well as color. Animate real state changes, not simulated progress. At first, register the resident planner and bind a manually launched worker; leave worker creation to Orca.
+
+Bind only to `127.0.0.1`. Before adding browser-triggered mutations, protect them with same-origin checks and an unguessable local session token, and restrict operations to enrolled repo IDs. Dispatch fixed executable/argument arrays; never accept arbitrary commands, paths or browser-supplied shell fragments. Store state outside the project, e.g. `${XDG_STATE_HOME:-$HOME/.local/state}/omp-factory/` on Linux/WSL. Scope agent credentials to the pilot where possible; a Git worktree is not a security sandbox.
+
+**Accept:** Reopening the browser preserves assignments. Killing and restarting only the dashboard does not stop or start omp. A stale Orca source and an agent who is waiting for CI cannot produce an “idle and available” or “needs you” lie. The exact live-session and diff jumps still work with two tabs open.
+
+## 3. Add orders and a single scheduled workflow
+
+1. **Dispatch.** A thin omp skill exposes `enqueue`, `delegate`, and `report` through a local CLI/API. The global lead stays a normal omp conversation; the planner stays in its project. Require each order to name the project and acceptance criteria. Persist the task and attempt **before** calling Orca; use a task-specific worktree reference. Save the returned workspace/session IDs and reconcile uncertain launches by inspecting inventory, not by retrying blindly. Limit the pilot to two concurrent task workers.
+2. **Attention.** Use observed Orca events first. If they cannot distinguish questions, approvals and idle turns, load one [omp extension](https://github.com/can1357/oh-my-pi/blob/main/docs/extensions.md) for missing lifecycle events and use explicit `report` calls for a user decision, review candidate, or result. Opt in with `omp --extension /absolute/path/to/factory-reporter.ts` **once that module exists**; use [documented project-scoped loading](https://github.com/can1357/oh-my-pi/blob/main/docs/extension-loading.md) when confirmed, not a global hook. The live question remains in omp; the floor links to it. Do not invent a response from transcript text or reject a native omp turn when the floor is down. Deduplicate events and reject late events from superseded attempts.
+3. **Review.** The worker reports its change, tests run and diff/PR link. Give the reviewer the task and exact patch revision. A newer commit invalidates the old review. Open the diff in Orca and let the user merge there; mark merged only from confirmed Git/PR evidence. Archiving a floor card is not permission to stop the session or remove the checkout. Preserve the final report and conversation link.
+4. **Schedule.** Keep one [Orca automation](https://orca.dev/docs/cli/automations) as the clock. Give it a read-only job (e.g. dependency digest) and have it register its run and result with the floor. Start by using **Run now** manually, then enable the cadence. Dedupe on automation ID plus a verified scheduled occurrence or another stable source-run ID. If the installed automation cannot supply a stable identifier or run in the correct context, leave it manual while solving that integration; don’t add a second clock. The report ending is not an implicit merge or code change.
+
+**Accept:** On one real task, issue a brief with Dispatch → watch the project worker → answer a real question in omp → inspect an exact revision in Orca → see the outcome in history. Replay the same scheduled occurrence without a second run. Restart during a dispatch, lose a CLI reply and reconnect the dashboard; no duplicate checkout, lost decision, or hidden dirty tree. Only then add a second personal repo.
+
+## 4. Expand only where daily use justifies it
+
+- If **Open omp** is good enough, keep it. If switching windows is the remaining friction, try an Orca [panel](https://orca.dev/docs/plugins/overview) with a thin, scoped adapter. Don’t give a browser frame unrestricted host command execution.
+- If inline chat is worth owning, compare embedding the native terminal with hosting `omp --mode rpc` or `rpc-ui` using [the omp protocol](https://github.com/can1357/oh-my-pi/blob/main/docs/rpc.md). Verify your actual permissions, dialogs, skills, steering, session resume, and subagent visibility before changing the controller for a real session. Never have two controllers write to one session. Until then, inspect native children via [Agent Hub](https://github.com/can1357/oh-my-pi/blob/main/docs/agent-hub.md).
+- If maintaining any integration seems worse than losing the map, run the same pilot in [Agent Orchestrator](https://docs.orchestrator.inc/dashboard/) using a separate clone. It’s a benchmark, not another runtime to run against the same checkout or schedule.
+
+## Repository and handoff
+
+Software Forge is a tool across projects, not app-specific config. Keep its source here and use a separate personal repo as the live pilot’s execution target.
+
+- Keep the standalone prototype as the interaction baseline while the live app evolves separately.
+- This repository is public. Track source, example config with synthetic IDs, SQLite migrations, and sanitized Orca fixtures. Keep real credentials, transcript JSONL, SQLite files and sidecars, worktree paths, logs and personal repo bindings outside Git.
+- Keep issues small: **live map + exact jump**, **task/attempt persistence**, **review + decision handoff**, **scheduled report**. Put durable decisions and shipped run commands here as code lands; don’t report planned integrations as implemented. If useful, add the second and third milestones only after the first real loop feels better than the existing workflow.

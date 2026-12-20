@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory Floor — omp prototype</title>
+<style>
+:root{color-scheme:dark;--bg:#141917;--panel:#1b221e;--card:#222d26;--ink:#f0ede0;--muted:#a9b5a9;--line:#3a4b41;--gold:#efd28a;--green:#99d5ab;--blue:#adcce6;--rust:#f0ac86;--violet:#c7b9ee;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}main{max-width:1390px;margin:auto;padding:22px clamp(13px,3vw,40px) 25px}h1,h2,h3,p{margin:0}button,input,select{font:inherit}button{cursor:pointer;color:inherit}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,[tabindex="-1"]:focus-visible{outline:2px solid var(--gold);outline-offset:3px}.mono,.eyebrow,.tag,.status,.time{font:600 11px/1.35 var(--mono);letter-spacing:.07em;text-transform:uppercase}.eyebrow{color:var(--gold)}.muted{color:var(--muted)}.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+header,.bar,.card-heading,.stage-label,.agenda,.map-footer,.action-row,.stat-row{display:flex;align-items:center;gap:10px}header,.bar,.card-heading,.agenda,.map-footer{justify-content:space-between}header{margin-bottom:15px;flex-wrap:wrap}.mast{display:flex;gap:14px;align-items:center}.crest{height:51px;width:51px;display:grid;place-items:center;flex:none;color:var(--gold);border:1px solid #6c5a36;background:#2c2a1e;border-radius:12px}.crest svg{width:28px;height:28px}.brand h1{font:600 clamp(30px,5vw,47px)/.98 Georgia,serif;letter-spacing:-.03em}.brand .eyebrow{margin-bottom:4px}.controls{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.controls .time{color:var(--green);padding-right:7px;min-width:50px}.btn{border:1px solid var(--line);border-radius:7px;background:#28352d;padding:7px 10px;white-space:nowrap}.btn:hover:not(:disabled){background:#34463a}.btn.primary{background:var(--gold);border-color:var(--gold);color:#182016;font-weight:720}.btn.primary:hover:not(:disabled){background:#ffdf91}.btn.quiet{background:transparent}.tag{padding:4px 7px;border:1px solid var(--line);border-radius:4px;color:var(--muted);white-space:nowrap}.bar{padding:9px 13px;border:1px solid #66573a;border-radius:9px;background:#29281e;margin-bottom:12px;flex-wrap:wrap}.bar h2{font-size:15px;color:var(--gold)}.bar .action-row{gap:6px;flex-wrap:wrap}.bar .btn{font-size:12px;padding:4px 8px}
+.workspace,.bottom{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(295px,1fr);gap:12px}.panel{border:1px solid var(--line);border-radius:10px;background:var(--panel);min-width:0}.panel-title{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}.panel-title h2{font:600 22px/1.05 Georgia,serif}.panel-title .eyebrow{margin-bottom:3px}.map{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 50% 20%,#2d3e2e,transparent 58%),radial-gradient(ellipse at 85% 80%,#343b27,transparent 55%),#202c25;border-radius:0 0 9px 9px}.map::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:repeating-linear-gradient(45deg,transparent 0 23px,#bdd4a118 24px,transparent 25px 48px),repeating-linear-gradient(-45deg,transparent 0 23px,#bdd4a116 24px,transparent 25px 48px)}.routes{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}.territories{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 20px;align-items:start;padding:17px 17px 10px}.sector{border:1px solid #526454;background:#202923ec;border-radius:10px;min-width:0;overflow:hidden}.sector.hq{grid-column:1/-1;width:min(78%,540px);justify-self:center;border-color:#857649}.sector-head{padding:8px 11px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:7px;background:#29392e}.hq .sector-head{background:#363626}.sector-head svg{width:16px;height:16px;flex:none;color:var(--green)}.hq .sector-head svg{color:var(--gold)}.sector-head h3{font-size:14px}.sector-head .mono{margin-left:auto;color:var(--muted)}.units{display:grid;gap:6px;padding:7px}.hq .units{grid-template-columns:repeat(2,minmax(0,1fr))}.unit{display:grid;grid-template-columns:32px minmax(0,1fr);gap:8px;align-items:center;text-align:left;width:100%;min-height:54px;padding:6px 7px;border:1px solid transparent;background:#28352d;border-radius:6px}.unit:hover{background:#344738}.unit[aria-pressed="true"]{border-color:var(--gold);background:#3a402e;box-shadow:inset 2px 0 var(--gold)}.unit strong{font-size:13px;font-weight:710;display:block;overflow-wrap:anywhere;line-height:1.26}.sigil{width:31px;height:31px;display:grid;place-items:center;border:1px solid #506657;color:var(--green);background:#233128;border-radius:8px}.sigil svg{width:19px;height:19px}.sigil.command{color:var(--gold);background:#383124;border-color:#736340}.sigil.review{color:var(--violet);background:#352f40;border-color:#675c7b}.sigil.routine{color:var(--blue)}.status{color:var(--state,var(--muted));display:flex;align-items:center;gap:5px;margin-top:3px;font-size:10px;letter-spacing:.045em}.status::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}.status.working{--state:var(--green)}.status.working::before{animation:pulse 1.8s infinite}.status.waiting{--state:var(--rust)}.status.reviewable,.status.merge{--state:var(--gold)}.status.archived{--state:var(--blue)}@keyframes pulse{50%{box-shadow:0 0 0 4px #99d5ab28}}@media(prefers-reduced-motion:reduce){.status.working::before{animation:none}}
+.map-footer{padding:8px 15px 11px;color:var(--muted);flex-wrap:wrap;min-height:39px}.map-footer .legend{display:flex;gap:12px;flex-wrap:wrap}.legend .status{margin:0}.inspector{display:flex;flex-direction:column}.inspector-head{padding:13px 14px 10px;display:grid;grid-template-columns:38px minmax(0,1fr);gap:10px;align-items:start}.inspector-head .sigil{width:37px;height:37px}.inspector-head .sigil svg{width:22px;height:22px}.inspector-head h2{font:600 24px/1.15 Georgia,serif;overflow-wrap:anywhere}.inspector-head .status{margin-top:5px}.tabs{display:flex;gap:3px;padding:0 10px;border-bottom:1px solid var(--line)}.tab{border:0;background:transparent;padding:8px 9px;color:var(--muted);border-bottom:2px solid transparent}.tab[aria-selected="true"]{border-color:var(--gold);color:var(--gold)}.tab:hover{color:var(--ink)}.inspector-body{padding:13px 14px 14px;flex:1;min-width:0;min-height:230px}.brief{font-size:15px;font-weight:710;margin-bottom:4px}.branch{font:11px/1.4 var(--mono);color:var(--muted);overflow-wrap:anywhere}.prompt{margin:11px 0 9px;padding:9px 10px;background:#302a22;border-left:2px solid var(--rust);border-radius:0 5px 5px 0}.prompt h3{color:var(--rust);font-size:12px;margin-bottom:3px}.action-row{flex-wrap:wrap;margin-top:10px}.bar .action-row{margin-top:0}.inspector .action-row+.action-row{margin-top:6px}.task-note{margin-top:9px;color:var(--muted)}.pending-list{display:grid;gap:6px;margin-top:8px}.task-form{display:grid;gap:6px;margin-top:12px}.task-form label,.chat-form label{color:var(--muted);font-size:12px}.task-form .btn{justify-self:start;margin-top:3px}input,select{width:100%;min-width:0;background:#121b16;color:var(--ink);border:1px solid var(--line);padding:7px 8px;border-radius:5px}.transcript{display:grid;gap:7px;max-height:225px;overflow:auto;scrollbar-color:#506657 transparent;margin-bottom:7px}.message{border:1px solid var(--line);border-radius:6px;background:#212e25;padding:6px 8px;overflow-wrap:anywhere}.message.you{background:#303124}.message .mono{color:var(--gold);margin-bottom:2px}.chat-form{display:grid;gap:4px}.compose{display:flex;gap:6px}.diff{white-space:pre-wrap;overflow-wrap:anywhere;background:#141e17;padding:9px;border-radius:6px;color:var(--green);font:12px/1.55 var(--mono)}
+.bottom{margin-top:12px}.brief-panel{padding:9px 13px}.brief-panel h2{font-size:14px}.brief-panel .eyebrow{margin-bottom:3px}.log{list-style:none;padding:0;margin:6px 0 0;max-height:93px;overflow:auto;scrollbar-color:#506657 transparent}.log li{display:flex;gap:8px;padding:3px 0;border-top:1px solid #303e35}.log time{flex:none;color:var(--green);font:11px/1.9 var(--mono)}.agenda{margin-top:5px}.agenda p{font-size:12px}.footnote{margin-top:9px;color:var(--muted);font-size:12px}.footnote strong{color:var(--gold)}
+@media(max-width:850px){.workspace,.bottom{grid-template-columns:1fr}.inspector-body{min-height:0}.map-footer{gap:5px}.routes{opacity:.65}}
+@media(max-width:480px){.territories{gap:10px;padding:11px 8px 5px}.sector.hq{width:100%}.sector-head{padding:6px 7px}.sector-head .mono{display:none}.unit{gap:5px;grid-template-columns:25px minmax(0,1fr);padding:5px}.sigil{width:25px;height:25px}.sigil svg{width:15px;height:15px}.unit strong{font-size:12px}.map-footer{padding-inline:9px}.panel-title{padding-inline:10px}.controls .btn{padding-inline:7px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="mast"><div class="crest" id="crest" aria-hidden="true"></div><div class="brand"><p class="eyebrow">omp · personal projects</p><h1>Factory floor</h1></div></div>
+    <div class="controls"><span class="tag">Simulation</span><time class="time" id="clock">09:00</time><button class="btn quiet" id="play" type="button">Pause</button><button class="btn quiet" id="tick" type="button" title="Advance the simulation by five minutes">+5 min</button><button class="btn quiet" id="reset" type="button">Reset</button></div>
+  </header>
+  <section class="bar" aria-label="Attention queue"><h2 id="needs-title" aria-live="polite"></h2><div class="action-row" id="needs"></div></section>
+  <div class="workspace">
+    <section class="panel" aria-labelledby="map-title">
+      <div class="panel-title"><div><p class="eyebrow">01 / Operations</p><h2 id="map-title">Project map</h2></div><span class="tag" id="wip"></span></div>
+      <div class="map">
+        <svg class="routes" viewBox="0 0 700 355" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 94 102 46 186 71 280 10M605 0l-20 62 45 63 70 14M0 316l100-39 97 55 88 23M449 355l63-56 106 26 82-57" fill="none" stroke="#84997c" stroke-opacity=".36" stroke-width="2"/>
+          <path d="M350 56v98l-180 60v58m180-118 180 60v58" fill="none" stroke="#d5b875" stroke-opacity=".65" stroke-width="3" stroke-dasharray="6 6"/>
+        </svg>
+        <div class="territories" id="map"></div>
+        <div class="map-footer"><span>Choose a unit to inspect or give an order.</span><div class="legend" aria-label="Status legend"><span class="status idle">Idle</span><span class="status working">Working</span><span class="status waiting">Blocked</span></div></div>
+      </div>
+    </section>
+    <section class="panel inspector" id="inspector" aria-label="Selected unit"></section>
+  </div>
+  <div class="bottom">
+    <section class="panel brief-panel" aria-labelledby="log-title"><h2 id="log-title">Activity log</h2><ol class="log" id="log"></ol></section>
+    <section class="panel brief-panel" aria-labelledby="schedule-title"><h2 id="schedule-title">Schedule</h2><div class="agenda"><div><strong>Garden · Dependency digest</strong><p class="muted" id="next-run"></p></div><button class="btn" id="run-schedule" type="button">Run now</button></div></section>
+  </div>
+  <p class="footnote"><strong>Try it:</strong> answer the export question, advance time, and send the patch to review. Click <strong>Chat</strong> on any unit or issue an order from <strong>Dispatch</strong>. All chats, diffs, clocks and worktrees are simulated; no requests leave this page.</p>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const glyph = {
+  command:'<path d="M3 20h18M4 20v-9l4 2V7l4-3 4 3v6l4-2v9M10 20v-4h4v4M12 4V2"/>',
+  planner:'<path d="M5 4h11l3 3v13H5zM15 4v4h4M8 11h7M8 15h7"/>',
+  worker:'<path d="m9 6-5 6 5 6m6-12 5 6-5 6m-2-14-2 16"/>',
+  review:'<path d="m12 3 8 4v5c0 4-4 7-8 9-4-2-8-5-8-9V7zM8 12l3 3 5-6"/>',
+  routine:'<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2M8 2h8"/>',
+  project:'<path d="M3 7h7l2 2h9v10H3zM3 7V5h7l2 2h7"/>'
+};
+const icon = kind => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyph[kind]}</svg>`;
+const projects = { hq:'Command', notes:'Notes', garden:'Garden' };
+const roles = { command:'Global lead', planner:'Project planner', worker:'Build worker', review:'Reviewer', routine:'Scheduled worker' };
+const call = (action, text, id='', primary=false) => `<button type="button" class="btn${primary?' primary':''}" data-action="${action}" data-id="${esc(id)}">${esc(text)}</button>`;
+const messages = (...lines) => lines.map(text => ({speaker:'omp · simulated',text}));
+function unit(id,name,kind,area,life,chat) { return {id,name,kind,area,life,activity:'idle',task:null,chat}; }
+function task(id,title,project,owner,stage,due=null,kind='code') { return {id,title,project,owner,stage,due,kind,format:null}; }
+function newState() {
+  const units = [
+    unit('dispatch','Dispatch','command','hq','Persistent',messages('I can assign work to Notes or Garden. Give me a brief in Orders.')),
+    unit('reviewer','Review station','review','hq','Persistent',messages('I review a specific task and return findings to its owner.')),
+    unit('planner','Notes planner','planner','notes','Persistent',messages('I keep the Notes roadmap and can hand off implementation without losing this conversation.')),
+    unit('exporter','Export worker','worker','notes','Task session',messages('Before I implement export: CSV only, or CSV and JSON?')),
+    unit('garden-worker','Reminder worker','worker','garden','Task session',messages('I’m testing reminder delivery before I hand the patch back.')),
+    unit('garden-planner','Garden planner','planner','garden','Persistent',messages('I own planning for Garden. The reminder worker has its own checkout.'))
+  ];
+  const tasks = [task('notes-21','Export notes','notes','exporter','question'),task('garden-08','Add watering reminders','garden','garden-worker','building',14)];
+  units[3].task=tasks[0].id;units[3].activity='waiting';units[4].task=tasks[1].id;units[4].activity='working';
+  return {units,tasks,picked:'exporter',tab:'orders',minute:0,next:25,playing:true,serial:30,history:[{minute:0,text:'Export worker requests a format decision.'},{minute:0,text:'Reminder worker started tests in its Garden worktree.'}]};
+}
+let state = newState();
+const findUnit = id => state.units.find(u => u.id===id);
+const findTask = id => state.tasks.find(t => t.id===id);
+const clock = offset => {const mins=(540+offset)%1440;return `${String(Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;};
+function log(text,link) {state.history.unshift({minute:state.minute,text,link});}
+function reply(u,text) {u.chat.push({speaker:'omp · simulated',text});}
+const statusText={idle:'Idle',working:'Working',waiting:'Needs you',archived:'Archived',reviewable:'Review requested',report:'Report ready',merge:'Ready to merge'};
+function unitStatus(u) {return `<span class="status ${u.activity==='report'?'reviewable':u.activity}">${statusText[u.activity]} · ${u.life}</span>`;}
+function select(id,tab='orders') {state.picked=id;state.tab=tab;}
+function renderMap() {
+  $('map').innerHTML=Object.entries(projects).map(([area,name]) => {
+    const roster=state.units.filter(u => u.area===area&&u.activity!=='archived');
+    const cards=roster.map(u=>`<button class="unit" type="button" data-action="select" data-id="${u.id}" aria-pressed="${u.id===state.picked}"><span class="sigil ${u.kind}">${icon(u.kind)}</span><span><strong>${esc(u.name)}</strong>${unitStatus(u)}</span></button>`).join('');
+    return `<section class="sector ${area}" aria-label="${name} units"><div class="sector-head">${icon(area==='hq'?'command':'project')}<h3>${name}</h3><span class="mono">${area==='hq'?'HQ':'Project'}</span></div><div class="units">${cards}</div></section>`;
+  }).join('');
+  const live=state.units.filter(u=>u.activity==='working').length;
+  const idle=state.units.filter(u=>u.activity==='idle'&&u.life==='Persistent').length;
+  $('wip').textContent=`${live} working · ${idle} available`;
+}
+function renderQueue() {
+  const queue=state.tasks.filter(t=>['question','awaiting_review','merge_ready','report_ready'].includes(t.stage));
+  $('needs-title').textContent=queue.length===0?'All clear':`${queue.length} ${queue.length===1?'item needs':'items need'} you`;
+  const labels={question:'Decision',awaiting_review:'Review',merge_ready:'Merge',report_ready:'Read report'};
+  $('needs').innerHTML=queue.map(t=>call('select',`${labels[t.stage]} · ${projects[t.project]}: ${t.title}`,t.owner)).join('');
+}
+function renderClock() {
+  $('clock').textContent=clock(state.minute);
+  $('play').textContent=state.playing?'Pause':'Resume';
+  $('next-run').textContent=`Next scheduled run ${clock(state.next)}${Math.floor((540+state.next)/1440)>Math.floor((540+state.minute)/1440)?' tomorrow':''} · read-only`;
+}
+function routineActive() {return state.tasks.some(t=>t.kind==='report'&&t.stage==='building');}
+function renderLog() {
+  $('log').innerHTML=state.history.map(e=>`<li><time>${clock(e.minute)}</time><span>${esc(e.text)}${e.link?` ${call('select','Open archive',e.link)}`:''}</span></li>`).join('');
+  $('run-schedule').disabled=routineActive();
+  $('run-schedule').textContent=routineActive()?'Running…':'Run now';
+}
+function taskHeader(t) {return `<p class="brief">${esc(t.title)}</p><p class="branch">${projects[t.project]} / ${t.kind==='code'?'worktree':'report'}/${t.id}</p>`;}
+function orders(u,t) {
+  if(u.kind==='command'||u.kind==='planner') {
+    return `<p class="brief">${u.kind==='command'?'Send a task to a project':`Hand off a ${projects[u.area]} task`}</p><p class="muted">A task gets its own worker and checkout. This conversation stays here.</p><form class="task-form" id="order-form"><label for="order-title">Task brief</label><input id="order-title" name="title" required maxlength="72" placeholder="e.g. Add a search shortcut">${u.kind==='command'?'<label for="order-project">Project</label><select id="order-project" name="project"><option value="notes">Notes</option><option value="garden">Garden</option></select>':''}<button class="btn primary" type="submit">Dispatch task</button></form>`;
+  }
+  if(u.kind==='review') {
+    if(t) return `${taskHeader(t)}<p class="task-note">Checking the patch and test evidence. The owner keeps the worktree.</p><div class="action-row">${call('select','Inspect owner',t.owner)}</div>`;
+    const pending=state.tasks.filter(x=>x.stage==='awaiting_review');
+    return `<p class="brief">Available for review</p>${pending.length?`<div class="pending-list">${pending.map(x=>call('review',`Review · ${x.title}`,x.id)).join('')}</div>`:'<p class="task-note">No patches waiting. The reviewer keeps its conversation between assignments.</p>'}`;
+  }
+  if(!t) return '<p class="brief">No assigned task</p>';
+  const heading=taskHeader(t);
+  switch(t.stage) {
+    case 'question': return `${heading}<div class="prompt"><h3>Decision required</h3><p>Which formats should the export support?</p></div><div class="action-row">${call('answer','CSV only','CSV only',true)}${call('answer','CSV + JSON','CSV + JSON')}</div>`;
+    case 'building': return `${heading}<p class="task-note">${t.kind==='report'?'Collecting dependency updates. No code changes.':'Implementing the brief and running checks in this worktree.'}</p>`;
+    case 'awaiting_review': return `${heading}<p class="task-note">The worker handed back a patch and test evidence. The change is not merged.</p><div class="action-row">${call('review','Send to reviewer',t.id,true)}${call('open-tab','Inspect diff','diff')}</div>${findUnit('reviewer').activity==='working'?'<p class="task-note">Reviewer is busy; this patch stays in the queue.</p>':''}`;
+    case 'reviewing': return `${heading}<p class="task-note">The reviewer has the patch. The worker is idle but still owns the task.</p><div class="action-row">${call('select','Open reviewer','reviewer')}${call('open-tab','Inspect diff','diff')}</div>`;
+    case 'merge_ready': return `${heading}<p class="task-note">Reviewer reports no blockers. The decision to merge is yours.</p><div class="action-row">${call('archive','Merge & archive',t.id,true)}${call('open-tab','Inspect diff','diff')}</div>`;
+    case 'report_ready': return `${heading}<div class="prompt"><h3>Report ready</h3><p>Two patch updates available. No dependency changes were applied.</p></div><div class="action-row">${call('archive','File report',t.id,true)}</div>`;
+    case 'done': return `${heading}<p class="task-note">Archived. The report and conversation remain available from the activity log.</p>`;
+  }
+}
+function chat(u) {
+  return `<div class="transcript" id="transcript" aria-label="Simulated chat transcript">${u.chat.map(m=>`<div class="message ${m.speaker==='You'?'you':''}"><p class="mono">${esc(m.speaker)}</p><p>${esc(m.text)}</p></div>`).join('')}</div>${u.activity==='archived'?'<p class="muted">Archived conversation · read-only</p>':`<form class="chat-form" id="chat-form"><label for="chat-text">Message ${esc(u.name)}</label><div class="compose"><input id="chat-text" name="text" required maxlength="240" placeholder="Type a message…"><button type="submit" class="btn primary">Send</button></div></form>`}`;
+}
+function diff(t) {
+  if(!t||t.kind!=='code') return '<p class="muted">No code diff for this unit.</p>';
+  if(t.stage==='question'||t.stage==='building') return '<p class="muted">The worker has not handed back a diff yet.</p>';
+  const example=t.id==='notes-21'?`export function exportNotes(notes, format) {\n+  return ${t.format==='CSV + JSON'?'format === "json" ? toJSON(notes) : toCSV(notes)':'toCSV(notes)'};\n }`:t.id==='garden-08'?'function notify(plot) {\n+  if (!plot.reminderEnabled) return;\n+  sendWateringReminder(plot);\n }':`+ // Worktree handoff: ${t.title}\n+ // Sample patch and passing acceptance checks.`;
+  return `${taskHeader(t)}<p class="task-note">Sample patch · 3 checks passed</p><pre class="diff">${esc(example)}</pre>`;
+}
+function renderInspector() {
+  const u=findUnit(state.picked);
+  const t=findTask(u.task);
+  const tabs=[['orders','Orders'],['chat','Chat'],['diff','Diff']];
+  $('inspector').innerHTML=`<div class="inspector-head"><span class="sigil ${u.kind}">${icon(u.kind)}</span><div><p class="eyebrow">02 / ${roles[u.kind]}</p><h2 id="unit-title" tabindex="-1">${esc(u.name)}</h2>${unitStatus(u)}</div></div><div class="tabs" role="tablist" aria-label="Unit views">${tabs.map(([id,label])=>`<button class="tab" type="button" role="tab" id="tab-${id}" aria-controls="unit-pane" aria-selected="${state.tab===id}" tabindex="${state.tab===id?0:-1}" data-action="open-tab" data-id="${id}">${label}</button>`).join('')}</div><div class="inspector-body" id="unit-pane" role="tabpanel" aria-labelledby="tab-${state.tab}">${state.tab==='chat'?chat(u):state.tab==='diff'?diff(t):orders(u,t)}</div>`;
+  if (state.tab==='chat') $('transcript').scrollTop=$('transcript').scrollHeight;
+}
+function render({head=false,tab=false}={}) {
+  const current=document.activeElement;
+  const key=current instanceof HTMLButtonElement&&current.dataset.action?[current.dataset.action,current.dataset.id,current.classList.contains('unit')]:null;
+  const activeInput=current instanceof HTMLInputElement||current instanceof HTMLSelectElement;
+  const fields=activeInput&&$('inspector').contains(current)?[...$('inspector').querySelectorAll('input,select')].map(e=>[e.id,e.value,e===current,e.selectionStart,e.selectionEnd]):[];
+  renderClock();renderQueue();renderMap();renderLog();renderInspector();
+  if(head){$('unit-title').focus();return;}
+  if(tab){$(`tab-${state.tab}`).focus();return;}
+  for(const [id,value,focused,start,end] of fields){const field=$(id);if(!field)continue;field.value=value;if(focused){field.focus({preventScroll:true});if(typeof start==='number')field.setSelectionRange(start,end);}}
+  if(key){const target=[...document.querySelectorAll('button[data-action]')].find(e=>e.dataset.action===key[0]&&e.dataset.id===key[1]&&e.classList.contains('unit')===key[2]);if(target) target.focus({preventScroll:true});else $('unit-title').focus({preventScroll:true});}
+}
+function startWorker(area,title,kind) {
+  const n=++state.serial;
+  const u=unit(`worker-${n}`,kind==='report'?'Digest worker':`${projects[area]} worker #${n}`,kind==='report'?'routine':'worker',area,'Task session',messages(`Accepted: ${title}.`));
+  const t=task(`${area}-${n}`,title,area,u.id,'building',state.minute+(kind==='report'?4:6),kind);
+  u.task=t.id;u.activity='working';state.units.push(u);state.tasks.push(t);
+  return u;
+}
+function scheduleRun() {
+  if(routineActive())return false;
+  startWorker('garden','Dependency digest','report');log('Schedule dispatched a read-only Garden digest.');return true;
+}
+function startReview(t) {
+  const reviewer=findUnit('reviewer');
+  if(t.stage!=='awaiting_review'||reviewer.activity==='working') return false;
+  t.stage='reviewing';t.due=state.minute+5;reviewer.activity='working';reviewer.task=t.id;findUnit(t.owner).activity='idle';
+  reply(reviewer,`Reviewing ${t.title} in the worker’s checkout.`);log(`Review station picked up ${t.title}.`);return true;
+}
+function advance(by) {
+  let changed=false;
+  for(let i=0;i<by;i++) {
+    state.minute++;
+    for(const t of state.tasks) {
+      if(t.due===null||t.due>state.minute)continue;
+      t.due=null;changed=true;
+      const owner=findUnit(t.owner);
+      if(t.stage==='building'&&t.kind==='report'){
+        t.stage='report_ready';owner.activity='report';reply(owner,'Two patch updates are available. No code was changed.');log('Garden digest is ready to read.');
+      } else if(t.stage==='building'){
+        t.stage='awaiting_review';owner.activity='reviewable';reply(owner,'Patch and passing test evidence are ready for review.');log(`${t.title} is ready for review.`);
+      } else if(t.stage==='reviewing'){
+        const reviewer=findUnit('reviewer');t.stage='merge_ready';reviewer.activity='idle';reviewer.task=null;owner.activity='merge';
+        reply(reviewer,`Reviewed ${t.title}: no blockers.`);reply(owner,'The reviewer found no blockers. Waiting for your merge decision.');log(`${t.title} passed review. Merge is up to you.`);
+      }
+    }
+    if(state.minute>=state.next){state.next+=1440;changed=scheduleRun()||changed;}
+  }
+  if(changed)render();else renderClock();
+}
+$('crest').innerHTML=icon('command');
+$('play').addEventListener('click',()=>{state.playing=!state.playing;renderClock();});
+$('tick').addEventListener('click',()=>advance(5));
+$('reset').addEventListener('click',()=>{state=newState();render();});
+$('run-schedule').addEventListener('click',()=>{if(scheduleRun())render();});
+document.addEventListener('click',event=>{
+  const button=event.target.closest('button[data-action]');if(!button)return;
+  const {action,id}=button.dataset;
+  if(action==='select'){select(id);render({head:true});return;}
+  if(action==='open-tab'){state.tab=id;render({tab:true});return;}
+  if(action==='answer'){
+    const u=findUnit(state.picked);const t=findTask(u.task);if(t.stage!=='question')return;
+    t.format=id;t.stage='building';t.due=state.minute+5;u.activity='working';u.chat.push({speaker:'You',text:id});reply(u,`I’ll implement ${id} and run the export checks.`);log(`Export decision: ${id}. Worker resumed.`);
+  }
+  if(action==='review'){
+    if(!startReview(findTask(id)))return;
+    select('reviewer');render({head:true});return;
+  }
+  if(action==='archive'){
+    const t=findTask(id);if(!['merge_ready','report_ready'].includes(t.stage))return;
+    const u=findUnit(t.owner);t.stage='done';u.activity='archived';
+    log(`${t.title}: ${t.kind==='report'?'report filed':'merged'}; worker archived.`,u.id);
+  }
+  render();
+});
+document.addEventListener('submit',event=>{
+  if(event.target.id!=='chat-form'&&event.target.id!=='order-form')return;
+  event.preventDefault();const form=event.target;const data=new FormData(form);const u=findUnit(state.picked);
+  if(form.id==='chat-form'){
+    const text=data.get('text').trim();if(!text)return;
+    u.chat.push({speaker:'You',text});
+    const t=findTask(u.task);
+    reply(u,t?.stage==='question'?'I’m still waiting on the format decision in Orders. This chat does not execute work in the demo.':t?`Noted on ${t.title}. Use Orders to change the task state in this demo.`:'Noted. Use Orders to assign work in this demo.');
+    form.reset();render();$('chat-text').focus();return;
+  }
+  const title=data.get('title').trim();if(!title)return;
+  const area=u.kind==='command'?data.get('project'):u.area;
+  const worker=startWorker(area,title,'code');reply(u,`Sent ${title} to ${projects[area]} in a dedicated task worktree.`);log(`${u.name} dispatched ${title} to ${projects[area]}.`);select(worker.id);render({head:true});
+});
+document.addEventListener('keydown',event=>{
+  if(event.target.getAttribute('role')!=='tab')return;
+  const tabs=['orders','chat','diff'];const index=tabs.indexOf(state.tab);
+  const next=event.key==='Home'?0:event.key==='End'?2:event.key==='ArrowRight'?(index+1)%3:event.key==='ArrowLeft'?(index+2)%3:-1;
+  if(next<0)return;event.preventDefault();state.tab=tabs[next];render({tab:true});
+});
+render();
+setInterval(()=>{if(state.playing)advance(1);},1800);
+</script>
+</body>
+</html>
