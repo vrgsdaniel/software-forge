@@ -11,6 +11,7 @@ const cards = new Map();
 const districts = new Map();
 const pending = new WeakSet();
 const alerts = new Map();
+let instructionRequest;
 const keyFor = (project, id) => JSON.stringify([project, id]);
 const inScope = project => !scope || scope === project.id;
 const targetProject = () => scope
@@ -264,12 +265,27 @@ async function submitOrder(action, body, button) {
   }
 }
 function renderOrchestrator() {
-  const {configured, handoffs} = snapshot.orchestrator;
+  const {configured, handoffs, instructions, instructionLaunchError} = snapshot.orchestrator;
   const button = $('open-orchestrator');
   button.disabled = !configured || !snapshot.token || pending.has(button);
+  $('send-instruction').disabled = !configured || !snapshot.token || pending.has($('send-instruction'));
   $('orchestrator-status').textContent = !configured
     ? 'Orchestrator is not configured.'
-    : snapshot.token ? 'Orchestrator is configured.' : 'Dashboard disconnected; orchestrator status may be out of date.';
+    : !snapshot.token ? 'Dashboard disconnected; orchestrator status may be out of date.'
+      : instructionLaunchError ? `Orchestrator launch unconfirmed: ${instructionLaunchError}`
+        : 'Orchestrator is configured.';
+  $('orchestrator-instructions').replaceChildren(...instructions.map(instruction => {
+    const item = document.createElement('li');
+    const text = document.createElement('span');
+    text.textContent = instruction.text;
+    const state = document.createElement('span');
+    state.className = 'badge';
+    state.textContent = instruction.state === 'uncertain'
+      ? 'Delivery unconfirmed — inspect the native session before resending'
+      : instruction.state;
+    item.append(text, state);
+    return item;
+  }));
   const list = $('orchestrator-handoffs');
   const items = handoffs.map(handoff => {
     const item = document.createElement('li');
@@ -362,6 +378,34 @@ async function open(action) {
 $('open-terminal').addEventListener('click', () => open('terminal'));
 $('open-diff').addEventListener('click', () => open('diff'));
 $('open-orchestrator').addEventListener('click', () => void openOrchestrator());
+$('orchestrator-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('send-instruction');
+  const field = $('orchestrator-instruction');
+  const text = field.value.trim();
+  if (!text || button.disabled || !snapshot?.token) return;
+  if (!instructionRequest || instructionRequest.text !== text) instructionRequest = {id:crypto.randomUUID(), text};
+  const request = instructionRequest;
+  pending.add(button);
+  renderOrchestrator();
+  $('orchestrator-feedback').textContent = 'Queueing instruction…';
+  try {
+    const response = await fetch('/api/orchestrator/instruct', {
+      method:'POST', headers:{'Content-Type':'application/json', 'x-forge-token':snapshot.token}, body:JSON.stringify(request),
+    });
+    const result = await response.json();
+    $('orchestrator-feedback').textContent = result.error ?? result.message;
+    if (response.ok) {
+      if (field.value.trim() === text) field.value = '';
+      instructionRequest = undefined;
+    }
+  } catch {
+    $('orchestrator-feedback').textContent = 'Request unconfirmed. Retry the same instruction or check its status below.';
+  } finally {
+    pending.delete(button);
+    renderOrchestrator();
+  }
+});
 $('project-filter').addEventListener('change', event => {
   scope = event.currentTarget.value;
   const url = new URL(location.href);

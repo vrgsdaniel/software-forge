@@ -6,6 +6,7 @@ import { floorQueue, taskQueue, taskUnits, workerName, type Task } from './tasks
 import { dispatchRuntime } from './dispatch';
 import { workerAccess } from './worker-access';
 import { handoffQueue } from './handoffs';
+import { instructionQueue } from './instructions';
 
 const input = Bun.argv[2];
 if (!input) {
@@ -149,10 +150,12 @@ const home = config.orchestrator && projects.get(config.orchestrator.projectId);
 const orchestratorDispatch = home && config.orchestrator && dispatchRuntime(
   config.projects.find(entry => entry.orca.project.id === config.orchestrator!.projectId)!.orca,
   dbPath, home.orca, home.tasks, orchestratorAccess);
+const instructions = config.orchestrator && instructionQueue(db, config.orchestrator.sessionId);
+let instructionLaunchError = '';
 let openingOrchestrator: Promise<void> | undefined;
 let handingOff = false;
 
-async function openOrchestrator() {
+async function ensureOrchestrator() {
   const binding = config.orchestrator;
   if (!binding || !home || !orchestratorDispatch) throw new Error('Configure a global orchestrator first.');
   if (!openingOrchestrator) {
@@ -163,11 +166,18 @@ async function openOrchestrator() {
         pane = await startManaged(binding.sessionId,
           () => orchestratorDispatch.start('orchestrator', binding.sessionId, 'Global orchestrator', binding.worktreeId), home.tasks);
       }
-      const unit: Unit = {id:'orchestrator', label:'Global orchestrator', role:'Global orchestrator', lifetime:'persistent', ...pane};
-      await home.orca.open(unit.id, 'terminal', [unit]);
+      instructionLaunchError = '';
     })().finally(() => { openingOrchestrator = undefined; });
   }
   await openingOrchestrator;
+}
+
+async function openOrchestrator() {
+  await ensureOrchestrator();
+  const binding = config.orchestrator!;
+  const pane = home!.tasks.binding(binding.sessionId)!;
+  const unit: Unit = {id:'orchestrator', label:'Global orchestrator', role:'Global orchestrator', lifetime:'persistent', ...pane};
+  await home!.orca.open(unit.id, 'terminal', [unit]);
 }
 
 async function drainHandoffs() {
@@ -215,7 +225,7 @@ const server = Bun.serve({
     const {pathname, searchParams} = new URL(req.url);
     if (req.method === 'GET') {
       if (pathname === '/api/floor') return data({projects:[...projects.values()].map(project => project.view()), capacity:queue.capacity(), token,
-        orchestrator:{configured:!!config.orchestrator, handoffs:handoffs.list().map(item => ({...item, label:projects.get(item.project)?.label ?? 'Not enrolled'}))}});
+        orchestrator:{configured:!!config.orchestrator, instructions:instructions?.list() ?? [], instructionLaunchError, handoffs:handoffs.list().map(item => ({...item, label:projects.get(item.project)?.label ?? 'Not enrolled'}))}});
       if (Object.hasOwn(files, pathname)) return new Response(Bun.file(new URL(files[pathname], import.meta.url)), {headers});
     }
     if (req.method !== 'POST') return data({error:'Not found.'}, 404);
@@ -234,7 +244,7 @@ const server = Bun.serve({
       return project.tasks.acknowledge(identity.session, identity.path, body.messageId)
         ? data({acknowledged:true}) : data({error:'Message is not claimed by this worker.'}, 409);
     }
-    if (['/api/orchestrator/heartbeat', '/api/orchestrator/list', '/api/orchestrator/handoff'].includes(pathname)) {
+    if (['/api/orchestrator/heartbeat', '/api/orchestrator/list', '/api/orchestrator/handoff', '/api/orchestrator/inbox/pull', '/api/orchestrator/inbox/ack'].includes(pathname)) {
       if (req.headers.has('origin')) return data({error:'Native orchestrator request required.'}, 403);
       const body = await json(req);
       const identity = typeof body?.session === 'string' ? orchestratorAccess.authenticate(body.session, req.headers.get('authorization')) : null;
@@ -243,6 +253,16 @@ const server = Bun.serve({
           identity.project !== binding.projectId || body?.cwd !== identity.path ||
           !db.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?').get(identity.session, identity.project, identity.path)) {
         return data({error:'Orchestrator session is not enrolled in this checkout.'}, 403);
+      }
+      if (pathname.endsWith('/inbox/pull')) {
+        if (typeof body.ready !== 'boolean') return data({error:'Orchestrator readiness is required.'}, 400);
+        const message = home.tasks.pull(identity.session, identity.path, body.ready);
+        return data({message:message ?? null});
+      }
+      if (pathname.endsWith('/inbox/ack')) {
+        if (typeof body.messageId !== 'number' || !Number.isSafeInteger(body.messageId)) return data({error:'Message ID is required.'}, 400);
+        return home.tasks.acknowledge(identity.session, identity.path, body.messageId)
+          ? data({acknowledged:true}) : data({error:'Message is not claimed by this orchestrator.'}, 409);
       }
       if (pathname.endsWith('/heartbeat')) {
         db.run('UPDATE forge_seats SET heartbeat=? WHERE id=? AND project=? AND path=?', [Date.now(),identity.session,identity.project,identity.path]);
@@ -267,6 +287,24 @@ const server = Bun.serve({
     }
     if (req.headers.get('origin') !== origin || req.headers.get('x-forge-token') !== token) {
       return data({error:'Action must come from this dashboard. Reload if it was restarted.'}, 403);
+    }
+    if (pathname === '/api/orchestrator/instruct') {
+      if (!instructions) return data({error:'Configure a global orchestrator first.'}, 409);
+      const body = await json(req);
+      const text = bounded(body?.text, 8000);
+      const id = body?.id;
+      if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || !text) {
+        return data({error:'An instruction and stable request ID are required.'}, 400);
+      }
+      try {
+        instructions.submit(id, text);
+        void ensureOrchestrator().catch(error => {
+          instructionLaunchError = error instanceof Error ? error.message : 'Orchestrator launch could not be confirmed.';
+        });
+        return data({message:'Instruction queued. Open the orchestrator to see its response.'});
+      } catch (error) {
+        return data({error:error instanceof Error ? error.message : 'Instruction could not be saved.'}, 409);
+      }
     }
     if (pathname === '/api/orchestrator/open') {
       try { await openOrchestrator(); return data({message:'Opened the global orchestrator in Orca.'}); }

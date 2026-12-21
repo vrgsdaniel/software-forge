@@ -17,6 +17,13 @@
     <h2 id="orchestrator-heading">Global orchestrator</h2>
     <p id="orchestrator-status" class="note">Checking orchestrator configuration…</p>
     <div class="actions"><button id="open-orchestrator" type="button" disabled>Open orchestrator</button></div>
+    <form id="orchestrator-form">
+      <label for="orchestrator-instruction">Instruction</label>
+      <textarea id="orchestrator-instruction" name="instruction" maxlength="8000" rows="3" required></textarea>
+      <button id="send-instruction" type="submit" disabled>Send instruction</button>
+    </form>
+    <p class="note">Responses stay in the native omp session. Open the orchestrator to read them.</p>
+    <ul id="orchestrator-instructions" aria-label="Recent instructions"></ul>
     <p id="orchestrator-feedback" role="status"></p>
     <h3>Handoff status</h3>
     <p class="note">Handoffs across all projects, regardless of the project filter.</p>
