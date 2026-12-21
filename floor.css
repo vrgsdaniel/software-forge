@@ -55,6 +55,8 @@ button:focus-visible,select:focus-visible { outline:2px solid var(--gold); outli
 .orders form button { justify-self:start; }
 .orders label { display:grid; gap:.25rem; }
 .orders input,.orders textarea { min-width:0; width:100%; padding:.45rem; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:.35rem; font:inherit; }
+.orders label.auto-review { display:flex; align-items:center; gap:.5rem; margin:.6rem 0; }
+.orders .auto-review input { width:auto; }
 .orders textarea { resize:vertical; }
 #task-list { display:grid; gap:.65rem; }
 #task-list article { border:1px solid var(--line); border-radius:.4rem; padding:.75rem; min-width:0; }

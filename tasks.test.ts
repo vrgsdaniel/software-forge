@@ -38,6 +38,8 @@ test('capacity queues new tasks and follow-ups reuse the session and worktree wi
   expect(queue.approve(first, 1)).toBe(true);
   expect(floor.claim(ready)?.id).toBe(first);
   queue.finish(first, worker);
+  expect(db.query<{text:string}, [string]>('SELECT text FROM forge_mail WHERE seat=?').get(first)?.text)
+    .toContain(`forge_worker_report with taskId ${first}`);
   expect(queue.approve(second, 1)).toBe(true);
   expect(floorQueue(db, ready, 1).claim(ready)).toBeNull();
   expect(floor.capacity()).toEqual({active:1, queued:1, limit:1});

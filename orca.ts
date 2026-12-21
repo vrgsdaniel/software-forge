@@ -78,6 +78,10 @@ export function orcaAdapter(config: Config, run: Call) {
   }
 
   return {
+    async confirmWorktree(id: string, path: string) {
+      const matches = (await worktrees()).filter(tree => tree.id === id);
+      if (matches.length !== 1 || matches[0].path !== path) throw new Error('The exact worktree and checkout path are not confirmed in Orca.');
+    },
     async snapshot(units = config.units) {
       const [treeRows, { agents }] = await Promise.all([worktrees(), call<{ agents: Agent[] }>(['agent', 'list'])]);
       const trees = new Map(treeRows.map(w => [w.id, w]));

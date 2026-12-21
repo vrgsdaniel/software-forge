@@ -7,6 +7,11 @@ import { dispatchRuntime } from './dispatch';
 import { workerAccess } from './worker-access';
 import { handoffQueue } from './handoffs';
 import { instructionQueue } from './instructions';
+import { captureBaseline, captureChange, renderReviewPatch, type ReviewBaseline } from './review-evidence';
+import { reviewStore, type ReviewIdentity, type ReviewOutcome } from './reviews';
+import { autoReviewStore } from './auto-review';
+import { recordWorkerReport } from './worker-report';
+import { advanceAutomaticReview } from './auto-review-runner';
 
 const input = Bun.argv[2];
 if (!input) {
@@ -34,6 +39,9 @@ const headers = {
 };
 const data = (body: object, status = 200) => Response.json(body, { status, headers });
 db.run(`CREATE TABLE IF NOT EXISTS forge_native_launches (session TEXT PRIMARY KEY, state TEXT NOT NULL)`);
+db.run(`CREATE TABLE IF NOT EXISTS forge_review_baselines (
+  taskId TEXT PRIMARY KEY, project TEXT NOT NULL, worktreeId TEXT NOT NULL, path TEXT NOT NULL, baseline TEXT NOT NULL
+)`);
 
 async function startManaged(session: string, start: () => Promise<{worktreeId:string; paneKey:string}>,
     tasks: {bind(id:string, pane:{worktreeId:string; paneKey:string}): void}) {
@@ -58,12 +66,35 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
   const orca = orcaAdapter(configuration, orcaCommand(configuration.orca));
   const tasks = taskQueue(db, id);
   const dispatch = dispatchRuntime(configuration, dbPath, orca, tasks, access);
+  const reviews = reviewStore(db, id);
+  const automatic = autoReviewStore(db, id);
+  reviews.recoverLaunching();
+  const evidence = new Map<string, {identity:ReviewIdentity | null; detail:string; observedAt:number}>();
+  async function currentIdentity(task: Task): Promise<ReviewIdentity> {
+    if (!task.seat || !task.worktreeId || !task.paneKey) throw new Error('Original worker session or worktree is not confirmed.');
+    const base = db.query<{path:string; worktreeId:string; baseline:string}, [string, string]>(
+      'SELECT path,worktreeId,baseline FROM forge_review_baselines WHERE project=? AND taskId=?').get(id, task.id);
+    const seat = db.query<{path:string}, [string, string]>('SELECT path FROM forge_seats WHERE project=? AND id=?').get(id, task.seat);
+    if (!base || !seat || base.path !== seat.path || base.worktreeId !== task.worktreeId) throw new Error('The original checkout or its baseline is unavailable or mismatched.');
+    await orca.confirmWorktree(task.worktreeId, seat.path);
+    const [worker] = await orca.snapshot([{id:task.id, label:task.title, role:'Builder', lifetime:'task',
+      worktreeId:task.worktreeId, paneKey:task.paneKey}]);
+    if (!worker?.canOpenTerminal) throw new Error('The exact original worker session is not confirmed in Orca.');
+    const captured = await captureChange(seat.path, JSON.parse(base.baseline) as ReviewBaseline);
+    return {planVersion:task.revision, brief:`${task.title}\n\n${task.brief}`,
+      patch:JSON.stringify(renderReviewPatch(captured)), patchId:captured.identity,
+      worker:{worktreeId:task.worktreeId, paneKey:task.paneKey, sessionId:task.seat}};
+  }
   let openingPlanner: Promise<void> | undefined;
   let observation: {units:UnitView[]; observedAt:number} | null = null;
   let source: 'connecting' | 'ready' | 'unavailable' = 'connecting';
 
   function enrolled(queue: Task[], includeClosed = false) {
     const units: Unit[] = [...configuration.units, ...taskUnits(queue, includeClosed)];
+    for (const task of queue) for (const review of reviews.list(task.id)) {
+      if (review.reviewer) units.push({id:`review-${review.id}`, label:`Review: ${task.title}`,
+        role:'Reviewer', lifetime:'task', worktreeId:review.reviewer.worktreeId, paneKey:review.reviewer.paneKey});
+    }
     const binding = planner && tasks.binding(planner.sessionId);
     if (planner && binding) units.unshift({ id:planner.id, label:planner.label, lifetime:'persistent',
       role:'Read-only project planner', ...binding });
@@ -79,6 +110,9 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
     orca,
     dispatch,
     tasks,
+    reviews,
+    automatic,
+    currentIdentity,
     planner,
     ready: () => source === 'ready' && fresh() !== null,
     view() {
@@ -86,17 +120,45 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
       const queue = tasks.list();
       const confirmed = new Map(current?.units.map(unit => [unit.id, unit]));
       return {id, label, units:enrolled(queue).map(unit => confirmed.get(unit.id) ?? unitView(unit)),
-        tasks:queue.map(({id, title, brief, state, outcome, revision, feedback, seat, paneKey, worktreeId}) => ({
-          id, title, brief, state, outcome, revision, feedback, workspace:workerName(id),
-          canRevise:!!planner, canFollowUp:!!seat && !!worktreeId, canInspect:!!paneKey && !!worktreeId,
-          delivery:seat ? tasks.mailState(seat) : null,
-        })),
+        tasks:queue.map(({id, title, brief, state, outcome, revision, feedback, seat, paneKey, worktreeId}) => {
+          const observed = evidence.get(id);
+          const recent = current && observed && Date.now() - observed.observedAt <= 20_000 ? observed : null;
+          return {id, title, brief, state, outcome, revision, feedback, workspace:workerName(id),
+            canRevise:!!planner, canFollowUp:!!seat && !!worktreeId, canInspect:!!paneKey && !!worktreeId,
+            delivery:seat ? tasks.mailState(seat) : null,
+            autoReview:automatic.get(id),
+            reviewEvidence:recent?.identity ? 'current' : 'unknown',
+            reviewDetail:recent?.detail ?? 'Change evidence has not been confirmed.',
+            reviews:reviews.list(id).map(review => ({id:review.id, state:review.state, outcome:review.outcome,
+              findings:review.findings, detail:review.launchError, canOpen:!!review.reviewer,
+              delivery:review.handoffMailId ? db.query<{state:string}, [number]>('SELECT state FROM forge_mail WHERE id=?').get(review.handoffMailId)?.state ?? 'unknown' : null,
+              session:review.reviewer && confirmed.get(`review-${review.id}`)?.canOpenTerminal ? 'confirmed' : 'unknown',
+              evidence:review.state === 'stale' ? 'stale' : recent?.identity && review.patchId === recent.identity.patchId &&
+                review.planVersion === recent.identity.planVersion && review.brief === recent.identity.brief ? 'current' : 'unknown'})),
+          };
+        }),
         history:tasks.history(), planner:!!planner, source:current || source === 'connecting' ? source : 'unavailable'};
     },
     async collect() {
       try {
         observation = {units:await orca.snapshot(enrolled(tasks.list())), observedAt:Date.now()};
         source = 'ready';
+        await Promise.all(tasks.list().filter(task => task.state === 'reported' || reviews.list(task.id).length).map(async task => {
+          try {
+            const identity = await currentIdentity(task);
+            for (const review of reviews.list(task.id)) {
+              if (review.state === 'reviewing' || review.state === 'reported') {
+                if (reviews.stale(task.id, review.id, identity) && review.handoffMailId &&
+                    db.query("SELECT 1 FROM forge_mail WHERE id=? AND state='canceled'").get(review.handoffMailId)) {
+                  db.run('DELETE FROM forge_review_slots WHERE id=? AND project=?', [review.id,id]);
+                }
+              }
+            }
+            evidence.set(task.id, {identity, detail:'', observedAt:Date.now()});
+          } catch (error) {
+            evidence.set(task.id, {identity:null, detail:error instanceof Error ? error.message : 'Change evidence unavailable.', observedAt:Date.now()});
+          }
+        }));
       } catch (error) {
         if (source !== 'unavailable') console.warn(`Orca inventory unavailable for ${label}:`, error instanceof Error ? error.message : 'unknown error');
         observation = null;
@@ -129,6 +191,37 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
       if (!units.some(member => member.id === unit)) return data({error:'Unit is not enrolled in this project.'}, 404);
       return data({message:await orca.open(unit, action, units)});
     },
+    async requestReview(taskId: string, attemptId: string, automaticRequest = false) {
+      const task = tasks.get(taskId);
+      if (!task || task.state !== 'reported') throw new Error('A recorded worker handoff is required.');
+      const existing = reviews.get(taskId, attemptId);
+      if (existing) return `Review attempt is ${existing.state}; it will not be launched again.`;
+      const snapshot = await currentIdentity(task);
+      db.transaction(() => {
+        if (automaticRequest && !automatic.get(taskId)?.enabled) throw new Error('Automatic review is disabled.');
+        const latest = tasks.get(taskId);
+        if (!latest || latest.state !== 'reported' || latest.revision !== task.revision ||
+            latest.seat !== task.seat || latest.worktreeId !== task.worktreeId || latest.paneKey !== task.paneKey) {
+          throw new Error('Worker handoff changed during capture.');
+        }
+        if (queue.capacity().active >= config.concurrency) throw new Error('No review capacity is available.');
+        if (!reviews.begin(taskId, attemptId, snapshot, snapshot)) throw new Error('Another review attempt is already active.');
+        db.run('INSERT INTO forge_review_slots(id,project) VALUES (?,?)', [attemptId,id]);
+      }).immediate();
+      try {
+        const pane = await startManaged(attemptId, () => dispatch.start('reviewer', attemptId, `review-${attemptId.slice(0, 13)}`), tasks);
+        const current = await currentIdentity(tasks.get(taskId)!);
+        if (automaticRequest && !automatic.get(taskId)?.enabled) throw new Error('Automatic review was disabled before delivery; inspect the reviewer session.');
+        if (!reviews.assign(taskId, attemptId, {...pane, sessionId:attemptId}, attemptId, current)) {
+          throw new Error('The review identity changed before handoff; inspect the reviewer session.');
+        }
+        return 'Review handoff queued to the exact reviewer session.';
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : 'Reviewer launch was not confirmed.';
+        reviews.launchFailed(taskId, attemptId, detail, true, snapshot);
+        throw new Error(detail);
+      }
+    },
     async start(task: Task) {
       const name = workerName(task.id);
       try {
@@ -136,6 +229,19 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
           ? (tasks.isReady(task.seat) ? {worktreeId:task.worktreeId, paneKey:task.paneKey}
             : await dispatch.start('worker', task.seat, name, task.worktreeId))
           : await dispatch.start('worker', task.id, name);
+        if (!task.seat) {
+          const seat = db.query<{path:string}, [string, string]>('SELECT path FROM forge_seats WHERE id=? AND project=?').get(task.id, id);
+          if (seat) {
+            try {
+              await orca.confirmWorktree(target.worktreeId, seat.path);
+              const baseline = await captureBaseline(seat.path);
+              db.run('INSERT INTO forge_review_baselines(taskId,project,worktreeId,path,baseline) VALUES (?,?,?,?,?)',
+                [task.id,id,target.worktreeId,seat.path,JSON.stringify(baseline)]);
+            } catch (error) {
+              console.warn('Review baseline unavailable:', error instanceof Error ? error.message : 'unconfirmed checkout');
+            }
+          }
+        }
         tasks.finish(task.id, target);
       } catch (error) {
         tasks.fail(task.id, error instanceof Error ? error.message : 'Worker handoff not confirmed.');
@@ -202,9 +308,10 @@ async function drainHandoffs() {
   } finally { handingOff = false; }
 }
 const queue = floorQueue(db, [...projects.keys()], config.concurrency);
-const orders = ['draft', 'approve', 'report', 'revise', 'feedback', 'close'];
+const orders = ['draft', 'approve', 'report', 'revise', 'feedback', 'close', 'review', 'review-feedback', 'auto-review'];
 let navigating = false;
 let draining = false;
+let drainingAutomatic = false;
 
 function bounded(value: unknown, length: number) {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -243,6 +350,54 @@ const server = Bun.serve({
       if (typeof body.messageId !== 'number' || !Number.isSafeInteger(body.messageId)) return data({error:'Message ID is required.'}, 400);
       return project.tasks.acknowledge(identity.session, identity.path, body.messageId)
         ? data({acknowledged:true}) : data({error:'Message is not claimed by this worker.'}, 409);
+    }
+    if (pathname === '/api/workers/report') {
+      if (req.headers.has('origin')) return data({error:'Native worker request required.'}, 403);
+      const body = await json(req);
+      const identity = typeof body?.session === 'string' ? access.authenticate(body.session, req.headers.get('authorization')) : null;
+      const project = identity && projects.get(identity.project);
+      const outcome = bounded(body?.outcome, 4000);
+      if (!identity || !project || body?.cwd !== identity.path || typeof body.taskId !== 'string' || !outcome) {
+        return data({error:'Invalid worker report or session.'}, 403);
+      }
+      return recordWorkerReport(db, identity, body.taskId, outcome)
+        ? data({saved:true}) : data({error:'The assigned worker, checkout, or delivered task is not confirmed.'}, 409);
+    }
+    if (pathname === '/api/reviews/report') {
+      if (req.headers.has('origin')) return data({error:'Native reviewer request required.'}, 403);
+      const body = await json(req);
+      const identity = typeof body?.session === 'string' ? access.authenticate(body.session, req.headers.get('authorization')) : null;
+      const project = identity && projects.get(identity.project);
+      const attemptId = body?.attemptId;
+      const findings = bounded(body?.findings, 8000);
+      const outcome = body?.outcome;
+      if (!identity || !project || body?.cwd !== identity.path || typeof attemptId !== 'string' || !findings ||
+          (outcome !== 'no_findings' && outcome !== 'changes_requested')) return data({error:'Invalid reviewer report or session.'}, 403);
+      const row = db.query<{taskId:string}, [string, string, string]>(
+        'SELECT taskId FROM forge_review_attempts WHERE project=? AND id=? AND reviewerSeat=?').get(project.id, attemptId, identity.session);
+      const attempt = row && project.reviews.get(row.taskId, attemptId);
+      const task = row && project.tasks.get(row.taskId);
+      const binding = project.tasks.binding(identity.session);
+      if (!attempt?.reviewer || !task || !binding || binding.worktreeId !== attempt.reviewer.worktreeId ||
+          binding.paneKey !== attempt.reviewer.paneKey ||
+          !db.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?').get(identity.session, identity.project, identity.path)) {
+        return data({error:'The assigned reviewer session or checkout is not confirmed.'}, 409);
+      }
+      try {
+        await project.orca.confirmWorktree(binding.worktreeId, identity.path);
+        const [view] = await project.orca.snapshot([{id:`review-${attemptId}`, label:'Reviewer', role:'Reviewer', lifetime:'task', ...binding}]);
+        if (!view?.canOpenTerminal) throw new Error('The reviewer pane is not confirmed.');
+        const current = await project.currentIdentity(task);
+        const saved = db.transaction(() => {
+          project.reviews.stale(task.id, attemptId, current);
+          if (!project.reviews.report(task.id, attemptId, attempt.reviewer!, findings, outcome as ReviewOutcome, current)) return false;
+          db.run('DELETE FROM forge_review_slots WHERE id=? AND project=?', [attemptId, project.id]);
+          return true;
+        }).immediate();
+        return saved ? data({saved:true}) : data({error:'Review, delivery, or change identity no longer matches.'}, 409);
+      } catch (error) {
+        return data({error:error instanceof Error ? error.message : 'Review evidence is unavailable.'}, 409);
+      }
     }
     if (['/api/orchestrator/heartbeat', '/api/orchestrator/list', '/api/orchestrator/handoff', '/api/orchestrator/inbox/pull', '/api/orchestrator/inbox/ack'].includes(pathname)) {
       if (req.headers.has('origin')) return data({error:'Native orchestrator request required.'}, 403);
@@ -357,6 +512,29 @@ const server = Bun.serve({
     }
     const {id, revision} = body;
     if (typeof id !== 'string') return data({error:'Task ID is required.'}, 400);
+    if (action === 'auto-review') {
+      if (typeof body.enabled !== 'boolean') return data({error:'Choose whether automatic review is enabled.'}, 400);
+      const task = tasks.get(id);
+      if (!task || task.state === 'closed') return data({error:'Task is not available in this project.'}, 409);
+      const setting = project.automatic.setEnabled(id, body.enabled);
+      return data({message:body.enabled ? 'One automatic review round enabled.' : 'Automatic review disabled.', setting});
+    }
+    if (action === 'review' || action === 'review-feedback') {
+      const attemptId = body.attemptId;
+      if (typeof attemptId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(attemptId)) {
+        return data({error:'A stable review attempt ID is required.'}, 400);
+      }
+      try {
+        if (action === 'review') return data({message:await project.requestReview(id, attemptId)});
+        const task = tasks.get(id);
+        const review = project.reviews.get(id, attemptId);
+        if (!task || !review?.findings) return data({error:'Review findings are unavailable.'}, 409);
+        const current = await project.currentIdentity(task);
+        return project.reviews.routeFeedback(id, attemptId, attemptId, review.findings, current)
+          ? data({message:'Review findings queued for the original worker and checkout.'})
+          : data({error:'Review, worker or change identity no longer matches.'}, 409);
+      } catch (error) { return data({error:error instanceof Error ? error.message : 'Review evidence unavailable.'}, 409); }
+    }
     if (action === 'report') {
       const outcome = bounded(body.outcome, 4000);
       if (!outcome) return data({error:'Include the worker’s handoff summary.'}, 400);
@@ -401,9 +579,56 @@ async function drain() {
   } finally { draining = false; }
 }
 
+async function drainAutomatic() {
+  if (drainingAutomatic) return;
+  drainingAutomatic = true;
+  try {
+    for (const project of projects.values()) {
+      if (!project.ready()) continue;
+      for (const setting of project.automatic.list()) {
+        await advanceAutomaticReview(setting.taskId, {
+          store:project.automatic,
+          task:id => project.tasks.get(id),
+          review:(id, attempt) => project.reviews.get(id, attempt),
+          capacity:() => queue.capacity().active < config.concurrency,
+          async launch(id, attempt) { await project.requestReview(id, attempt, true); },
+          async verify(id, attempt) {
+            const task = project.tasks.get(id);
+            if (!task) throw new Error('Original worker is unavailable.');
+            const current = await project.currentIdentity(task);
+            if (project.reviews.get(id, attempt)?.state !== 'reported' || !project.reviews.current(id, attempt, current)) {
+              throw new Error('Review or change identity no longer matches.');
+            }
+          },
+          async feedback(id, attempt) {
+            if (project.reviews.delivery(id, attempt)?.state === 'routed') {
+              project.automatic.transition(id, attempt, 'feedback', 'finished');
+              return;
+            }
+            const task = project.tasks.get(id);
+            const review = project.reviews.get(id, attempt);
+            if (!task || !review?.findings) throw new Error('Review findings or original worker are unavailable.');
+            const current = await project.currentIdentity(task);
+            db.transaction(() => {
+              if (!project.automatic.get(id)?.enabled) throw new Error('Automatic review is disabled.');
+              if (!project.reviews.routeFeedback(id, attempt, attempt, review.findings!, current)) {
+                throw new Error('Review, worker or change identity no longer matches.');
+              }
+              if (!project.automatic.transition(id, attempt, 'feedback', 'finished')) {
+                throw new Error('Automatic review state changed before feedback was recorded.');
+              }
+            }).immediate();
+          },
+        });
+      }
+    }
+  } finally { drainingAutomatic = false; }
+}
+
 async function collect() {
   await Promise.all([...projects.values()].map(project => project.collect()));
   void drainHandoffs().catch(error => console.warn('Planner handoff queue paused:', error));
+  void drainAutomatic().catch(error => console.warn('Automatic review queue paused:', error));
   void drain().catch(error => console.warn('Forge queue paused:', error));
   setTimeout(collect, 3_000);
 }

@@ -50,6 +50,14 @@ test('success requires Orca to confirm both focus and the target', async () => {
   await expect(notNavigated.open('worker', 'terminal')).rejects.toThrow('did not confirm focus');
 });
 
+test('worktree confirmation requires one exact project checkout', async () => {
+  const exact = runtime();
+  await exact.confirmWorktree(worktree.id, worktree.path);
+  await expect(exact.confirmWorktree(worktree.id, '/other')).rejects.toThrow('not confirmed');
+  const duplicate = orcaAdapter(config, async <T>() => ({worktrees:[worktree, worktree]}) as T);
+  await expect(duplicate.confirmWorktree(worktree.id, worktree.path)).rejects.toThrow('not confirmed');
+});
+
 test('only an unambiguous matching agent and live pane establish activity', () => {
   for (const invalid of [
     { ...pane, connected: false }, { ...pane, orphaned: true }, { ...pane, verdict: 'dead' },
