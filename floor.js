@@ -12,6 +12,7 @@ const districts = new Map();
 const pending = new WeakSet();
 const alerts = new Map();
 let instructionRequest;
+let planningRequest;
 const keyFor = (project, id) => JSON.stringify([project, id]);
 const inScope = project => !scope || scope === project.id;
 const targetProject = () => scope
@@ -127,15 +128,21 @@ function renderOrderActions() {
   const planner = $('open-planner');
   const save = $('save-draft');
   planner.disabled = !snapshot?.token || !project?.planner || pending.has(planner);
+  $('request-plan').disabled = !snapshot?.token || !project?.planner || pending.has($('request-plan'));
   save.disabled = !snapshot?.token || !project || pending.has(save);
   $('project-hint').textContent = project
-    ? `New drafts and planner requests go to ${project.label}.`
-    : 'Select a project to save a draft or open its planner.';
+    ? `New drafts and planning requests go to ${project.label}.`
+    : 'Select a project to save a draft or request a plan.';
 }
 function renderOrders(floor) {
   renderOrderActions();
   const { active, queued, limit } = floor.capacity;
   $('capacity').textContent = `${active} / ${limit} worker slots in use · ${queued} queued`;
+  $('planning-requests').replaceChildren(...floor.orchestrator.handoffs.filter(item => !scope || item.project === scope).map(item => {
+    const row = document.createElement('li');
+    row.textContent = `${item.label} · Planning request ${item.state}${item.detail ? `: ${item.detail}` : ''}`;
+    return row;
+  }));
   const names = { draft:'Awaiting approval', revision:'With planner for revision', queued:'Queued', launching:'Opening worker',
     unconfirmed:'Handoff unconfirmed', delegated:'Assigned to worker', reported:'Handoff recorded', closed:'Closed' };
   const present = new Set();
@@ -417,6 +424,23 @@ $('project-filter').addEventListener('change', event => {
 $('open-planner').addEventListener('click', event => {
   const project = targetProject();
   if (project?.planner) void submitOrder('/api/planner/open', {project:project.id}, event.currentTarget);
+});
+$('plan-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const project = targetProject();
+  if (!project?.planner) return;
+  const form = event.currentTarget;
+  const title = form.elements.title.value.trim();
+  const criteria = form.elements.criteria.value.trim();
+  if (!title || !criteria) return;
+  if (!planningRequest || planningRequest.project !== project.id || planningRequest.title !== title || planningRequest.criteria !== criteria) {
+    planningRequest = {id:crypto.randomUUID(), project:project.id, title, criteria};
+  }
+  const request = planningRequest;
+  if (await submitOrder('/api/planner/request', request, $('request-plan'))) {
+    if (form.elements.title.value.trim() === title && form.elements.criteria.value.trim() === criteria) form.reset();
+    if (planningRequest === request) planningRequest = undefined;
+  }
 });
 $('draft-form').addEventListener('submit', async event => {
   event.preventDefault();

@@ -48,7 +48,7 @@ bun test           # all Bun tests (also available as bun run test)
 
 ### Plan → approve → hand off
 
-1. Pick a district and click **Open read-only planner**. Ask for a brief with acceptance criteria. The planner’s `forge_plan` tool saves it to that project’s **Orders**. **Request plan changes** sends feedback to the same conversation and disables approval until it submits a new version. **Save draft** is also available for a brief you already have; choose its project first.
+1. Select a project and enter a task title and acceptance criteria under **Orders**, then click **Request plan**. The read-only planner saves its proposal to **Orders**. **Request plan changes** sends feedback to the same conversation and disables approval until it submits a new version. **Open read-only planner** is available for questions; **Save draft** is available for a brief you already have.
 2. **Approve & dispatch** queues that exact version for a fresh native omp worker in a dedicated Orca worktree. There is no lifetime limit on workers. A single `concurrency` budget (default `3`) covers all districts; a slot is held until the operator records the handoff or closes an unconfirmed attempt. Setup hooks are skipped. A worker’s turn ending is not evidence that the task is done.
 3. Read the worker’s result in **Open worker** or inspect its diff in Orca. **Record handoff** frees the slot. **Request implementation changes** queues a follow-up to the original conversation and checkout; if the session stopped, Forge checks its native lease and resumes that session when capacity permits. **Close task** hides the worker from the active map without deleting the checkout or conversation. Review and merge separately.
 

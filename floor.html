@@ -61,8 +61,15 @@
   <section class="orders" aria-labelledby="orders-heading">
     <p class="eyebrow">03 / Handoffs</p>
     <h2 id="orders-heading">Orders</h2>
-    <p class="note">Ask the read-only planner for a brief. Review or request changes before approving a worker. For a brief you already have, save it below.</p>
+    <p class="note">Send a task to the read-only planner. Review its plan or request changes here before approving a worker.</p>
     <div class="actions"><button id="open-planner" type="button" disabled>Open read-only planner</button><span id="capacity"></span></div>
+    <form id="plan-form">
+      <label>Task title <input name="title" maxlength="80" required></label>
+      <label>Acceptance criteria <textarea name="criteria" maxlength="4000" rows="3" required></textarea></label>
+      <button id="request-plan" type="submit" disabled>Request plan</button>
+    </form>
+    <ul id="planning-requests" aria-label="Planning request status"></ul>
+    <p class="note">Already have an implementation brief? Save it directly for approval.</p>
     <form id="draft-form">
       <label>Task title <input name="title" maxlength="80" required></label>
       <label>Brief and acceptance criteria <textarea name="brief" maxlength="4000" rows="3" required></textarea></label>
@@ -72,7 +79,7 @@
     <div id="task-list"></div>
     <p id="empty-orders" class="note" hidden>No orders for this selection.</p>
   </section>
-  <p class="note">Questions and edits stay in omp and Orca. Worker completion, review and merge are separate decisions.</p>
+  <p class="note">Questions and conversations stay in omp. Worker completion, review and merge are separate decisions.</p>
 </main>
 </body>
 </html>

@@ -25,11 +25,11 @@ function setup(project = 'alpha', enrolled = true) {
   if (enrolled) queue.seat('planner', '/checkout/alpha');
   Object.assign(process.env, { FORGE_SEAT:'planner', FORGE_ROLE:'planner', FORGE_DB:file, FORGE_PROJECT:project });
   const handlers: Record<string, (event: never, ctx: never) => unknown> = {};
-  let tool: { execute: (...args: never[]) => Promise<unknown> } | undefined;
+  const tools: Record<string, { execute: (...args: never[]) => Promise<unknown> }> = {};
   const scalar = { min() { return this; }, max() { return this; }, int() { return this; }, positive() { return this; }, optional() { return this; } };
   const api = {
     on(event: string, handler: (event: never, ctx: never) => unknown) { handlers[event] = handler; },
-    registerTool(value: typeof tool) { tool = value; },
+    registerTool(value: { name:string; execute: (...args: never[]) => Promise<unknown> }) { tools[value.name] = value; },
     setActiveTools() {}, sendUserMessage() {},
     zod: { string:() => scalar, number:() => scalar, object:() => ({}) },
   };
@@ -39,8 +39,9 @@ function setup(project = 'alpha', enrolled = true) {
     isIdle:() => true, hasPendingMessages:() => false, ui:{notify:(message: string) => warnings.push(message)} };
   const start = () => handlers.session_start(undefined as never, ctx as never);
   const stop = () => handlers.session_shutdown(undefined as never, ctx as never);
-  const save = (args: object, context = ctx) => tool!.execute('call' as never, args as never, undefined as never, undefined as never, context as never);
-  return { db, queue, ctx, warnings, start, stop, save, file, handlers };
+  const save = (args: object, context = ctx) => tools.forge_plan.execute('call' as never, args as never, undefined as never, undefined as never, context as never);
+  const revise = (args: object) => tools.forge_revise.execute('call' as never, args as never, undefined as never, undefined as never, ctx as never);
+  return { db, queue, ctx, warnings, start, stop, save, revise, file, handlers };
 }
 
 test('enrolled planner saves to its project and revises only the requested version', async () => {
@@ -54,10 +55,12 @@ test('enrolled planner saves to its project and revises only the requested versi
     expect(task).toMatchObject({title:'Plan', planner:'planner', revision:1});
     expect(taskQueue(p.db, 'beta').list()).toEqual([]);
     expect(p.queue.requestRevision(task.id, 1, 'Change it', 'planner')).toBe(true);
-    await expect(p.save({title:'New', brief:'Updated', taskId:task.id, version:2})).rejects.toThrow('Revision no longer matches');
-    await expect(p.save({title:'New', brief:'Updated', taskId:'wrong', version:1})).rejects.toThrow('Revision no longer matches');
-    await p.save({title:'New', brief:'Updated', taskId:task.id, version:1});
+    await expect(p.revise({title:'New', brief:'Updated', taskId:task.id, version:2})).rejects.toThrow('Revision no longer matches');
+    await expect(p.revise({title:'New', brief:'Updated', taskId:'wrong', version:1})).rejects.toThrow('Revision no longer matches');
+    await p.revise({title:'New', brief:'Updated', taskId:task.id, version:1});
     expect(p.queue.get(task.id)).toMatchObject({title:'New', revision:2, state:'draft'});
+    await p.save({title:'Another plan', brief:'New criteria', version:1});
+    expect(p.queue.list().find(item => item.title === 'Another plan')).toMatchObject({state:'draft', revision:1});
   } finally { p.stop(); p.db.close(); }
 });
 

@@ -321,7 +321,7 @@ const server = Bun.serve({
       catch (error) { return data({error:error instanceof Error ? error.message : 'Orca navigation failed.'}, 502); }
       finally { navigating = false; }
     }
-    if (pathname !== '/api/planner/open' && !(action && pathname === `/api/tasks/${action}` && orders.includes(action))) {
+    if (pathname !== '/api/planner/open' && pathname !== '/api/planner/request' && !(action && pathname === `/api/tasks/${action}` && orders.includes(action))) {
       return data({error:'Not found.'}, 404);
     }
     const body = await json(req);
@@ -331,6 +331,22 @@ const server = Bun.serve({
     if (pathname === '/api/planner/open') {
       try { return await project.openPlanner(); }
       catch (error) { return data({error:error instanceof Error ? error.message : 'Planner could not be opened.'}, 502); }
+    }
+    if (pathname === '/api/planner/request') {
+      const title = bounded(body.title, 80);
+      const criteria = bounded(body.criteria, 4000);
+      const id = body.id;
+      if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || !title || !criteria) {
+        return data({error:'A task title, acceptance criteria and stable request ID are required.'}, 400);
+      }
+      if (!planner) return data({error:'This project has no configured planner.'}, 409);
+      try {
+        handoffs.submit({id, project:project.id, request:JSON.stringify({title, acceptanceCriteria:criteria}), issueReference:'', issueText:''});
+        void drainHandoffs().catch(error => console.warn('Planner handoff queue paused:', error));
+        return data({message:'Planning request queued. The plan will appear in Orders for review.'});
+      } catch (error) {
+        return data({error:error instanceof Error ? error.message : 'Planning request could not be saved.'}, 409);
+      }
     }
     if (action === 'draft') {
       const title = bounded(body.title, 80);
@@ -359,8 +375,11 @@ const server = Bun.serve({
           : data({error:'This project’s task cannot accept implementation feedback now.'}, 409);
       }
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return data({error:'A valid plan version is required.'}, 400);
-      return planner && tasks.requestRevision(id, revision, feedback, planner.sessionId)
-        ? data({message:'Revision queued for the same planner. Open the planner if it is stopped.'})
+      if (!planner) return data({error:'This project has no configured planner.'}, 409);
+      try { await project.ensurePlanner(); }
+      catch (error) { return data({error:error instanceof Error ? error.message : 'Planner could not be started.'}, 502); }
+      return tasks.requestRevision(id, revision, feedback, planner.sessionId)
+        ? data({message:'Revision queued for the same planner.'})
         : data({error:'This project’s plan version cannot be revised. Refresh Orders.'}, 409);
     }
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return data({error:'A valid plan version is required.'}, 400);

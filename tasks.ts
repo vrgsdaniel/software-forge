@@ -60,7 +60,7 @@ export function taskQueue(db: Database, project: string) {
         if (task?.state !== 'draft' || task.revision !== revision || (task.planner && task.planner !== planner)) return false;
         db.run("UPDATE forge_tasks SET state='revision', planner=?, feedback=? WHERE id=?", [planner, feedback, id]);
         history(id, `Changes requested on v${revision}`, feedback);
-        if (planner) mail(planner, `Revise Software Forge plan ${id}, version ${revision}. Do not implement it.\n\n${task.title}\n${task.brief}\n\nRequested changes:\n${feedback}\n\nUse forge_plan with this task ID and version to return the revision.`);
+        if (planner) mail(planner, `Revise Software Forge plan ${id}, version ${revision}. Do not implement it.\n\n${task.title}\n${task.brief}\n\nRequested changes:\n${feedback}\n\nUse forge_revise with this task ID and version to return the revision.`);
         return true;
       }).immediate();
     },
