@@ -155,7 +155,7 @@ export default function forgeInbox(pi: InboxAPI) {
     if (db) throw new Error('Forge planner checkout changed. Reopen the planner from the selected project in Forge.');
     let connection: Database | undefined;
     try {
-      connection = new Database(file, { create: false });
+      connection = new Database(file, { readwrite: true, create: false });
       connection.run('PRAGMA busy_timeout=1000');
       if (!connection.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?').get(seat, project!, ctx.cwd)) {
         throw new Error('seat mismatch');
