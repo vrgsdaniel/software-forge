@@ -12,6 +12,14 @@ Install [Bun](https://bun.com/docs/installation) and prepare an Orca-hosted proj
 
 Add each district to `projects` with the repo ID from `orca repo list`, a label, and optionally `planner.worktreeId` (full ID from `orca worktree list` in that repo) and `planner.sessionId` (a unique UUID). Set `environment` on a project only if it differs from the floor's default. An optional `units` array enrolls existing omp terminals: give each unit an `id`, `label`, `role`, `lifetime` (`persistent` or `task`), exact `worktreeId`, and `paneKey` (`tabId:leafId` from `orca terminal list`). Structured Orca chats aren’t enrolled. Old single-project configs still work; when moving to `projects`, keep the Orca repo ID and planner UUID to preserve their history and conversation.
 
+Optionally set a project's `repository` to a repository identity such as `owner/repo` or a GitHub URL for issue matching. In a legacy single-project config, put it in `project.repository`. Project IDs and labels also identify enrolled projects for routing.
+
+Optionally configure the global `orchestrator` with `projectId`, `worktreeId`, and a unique `sessionId` UUID distinct from every planner session. Its project must be explicitly enrolled, and its worktree ID must belong to that project. Omit the object if you do not use the orchestrator. The orchestrator is one global role across the floor, not a role scoped to its checkout. Keep its session ID stable to return to the same conversation.
+
+Use **Open orchestrator** in any project view to discuss a task or supply an issue reference and text. It identifies the project and hands the request to that project's planner; it does not create, approve or dispatch an order. The global list shows queued, delivered, failed and uncertain handoffs. Open the selected project's read-only planner to review its conversation and Orders to review the resulting plan. Issue text is treated as untrusted task data; Forge does not fetch issues.
+
+An unconfirmed native launch is fenced against automatic relaunch, including after a dashboard restart. Inspect the exact session and worktree in Orca before taking recovery action; a handoff marked uncertain is not automatically resent. To release a launch fence, stop Forge, confirm the session has no live controller or in-flight launch, back up `forge.sqlite`, and remove only that session's row from `forge_native_launches`. Restart Forge afterward. Never clear a fence while the session's state is unknown.
+
 ```bash
 bun run server.ts "$HOME/.local/state/software-forge/local.json"
 ```

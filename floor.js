@@ -263,8 +263,58 @@ async function submitOrder(action, body, button) {
     renderOrderActions();
   }
 }
+function renderOrchestrator() {
+  const {configured, handoffs} = snapshot.orchestrator;
+  const button = $('open-orchestrator');
+  button.disabled = !configured || !snapshot.token || pending.has(button);
+  $('orchestrator-status').textContent = !configured
+    ? 'Orchestrator is not configured.'
+    : snapshot.token ? 'Orchestrator is configured.' : 'Dashboard disconnected; orchestrator status may be out of date.';
+  const list = $('orchestrator-handoffs');
+  const items = handoffs.map(handoff => {
+    const item = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = `${handoff.label} (${handoff.project}) · ${handoff.id}`;
+    const state = document.createElement('span');
+    state.className = 'badge';
+    state.textContent = handoff.state;
+    item.append(title, state);
+    if (handoff.detail) {
+      const detail = document.createElement('p');
+      detail.className = 'note';
+      detail.textContent = handoff.detail;
+      item.append(detail);
+    }
+    return item;
+  });
+  list.replaceChildren(...items);
+  $('empty-handoffs').hidden = handoffs.length > 0;
+}
+
+async function openOrchestrator() {
+  const button = $('open-orchestrator');
+  if (button.disabled || !snapshot?.token) return;
+  pending.add(button);
+  renderOrchestrator();
+  $('orchestrator-feedback').textContent = 'Asking Orca…';
+  try {
+    const response = await fetch('/api/orchestrator/open', {
+      method:'POST', headers:{'x-forge-token':snapshot.token},
+    });
+    const result = await response.json();
+    $('orchestrator-feedback').textContent = result.error ?? result.message ?? (response.ok
+      ? 'Orchestrator opened.' : 'Could not open orchestrator.');
+  } catch {
+    $('orchestrator-feedback').textContent = 'Could not reach the dashboard service. The open request was not confirmed.';
+  } finally {
+    pending.delete(button);
+    renderOrchestrator();
+  }
+}
+
 function render(floor) {
   snapshot = floor;
+  renderOrchestrator();
   renderFilter();
   const next = JSON.stringify([scope, floor.projects.map(({id, label, units}) => [id, label, units])]);
   if (signature !== next) { signature = next; renderMap(); }
@@ -311,6 +361,7 @@ async function open(action) {
 }
 $('open-terminal').addEventListener('click', () => open('terminal'));
 $('open-diff').addEventListener('click', () => open('diff'));
+$('open-orchestrator').addEventListener('click', () => void openOrchestrator());
 $('project-filter').addEventListener('change', event => {
   scope = event.currentTarget.value;
   const url = new URL(location.href);

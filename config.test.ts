@@ -53,3 +53,37 @@ test('rejects duplicate enrollment, cross-project bindings and shared planner se
   ]) expect(() => parseFloorConfig({orca:'orca',projects})).toThrow();
   expect(() => parseFloorConfig({orca:'orca',concurrency:0,projects:[capple,forge]})).toThrow('concurrency');
 });
+
+test('accepts an optional global orchestrator for an enrolled project, including legacy configs', () => {
+  const orchestrator = {projectId:'forge', worktreeId:'forge::/example', sessionId:'d03831ab-4b55-4e31-95b2-7f38e89500aa'};
+  expect(parseFloorConfig({orca:'orca', projects:[capple, forge], orchestrator}).orchestrator).toEqual(orchestrator);
+  const legacy = {...orchestrator, projectId:'repo', worktreeId:'repo::/example'};
+  expect(parseFloorConfig({...config, orchestrator:legacy}).orchestrator).toEqual(legacy);
+  expect(parseFloorConfig({orca:'orca', projects:[capple]}).orchestrator).toBeUndefined();
+});
+
+test('rejects invalid global orchestrator bindings and planner session reuse', () => {
+  const orchestrator = {projectId:'forge', worktreeId:'forge::/example', sessionId:'d03831ab-4b55-4e31-95b2-7f38e89500aa'};
+  for (const value of [
+    null, {}, {...orchestrator, projectId:'other'}, {...orchestrator, worktreeId:'repo::/example'},
+    {...orchestrator, sessionId:'not-a-uuid'}, {...orchestrator, sessionId:planner.sessionId},
+    {...orchestrator, sessionId:second.sessionId},
+  ]) expect(() => parseFloorConfig({orca:'orca', projects:[capple, forge], orchestrator:value})).toThrow();
+  const legacy = {...config, units:[{...unit, id:'planner', lifetime:'persistent'}],
+    planner:{unitId:'planner', sessionId:planner.sessionId},
+    orchestrator:{projectId:'repo', worktreeId:'repo::/example', sessionId:planner.sessionId}};
+  expect(() => parseFloorConfig(legacy)).toThrow();
+});
+
+test('preserves optional repository identity for routing in both config formats', () => {
+  const parsed = parseFloorConfig({orca:'orca', projects:[
+    {...capple, repository:'example/app'}, {...forge, repository:'https://github.com/example/forge'},
+  ]});
+  expect(parsed.projects.map(entry => entry.repository)).toEqual(['example/app', 'https://github.com/example/forge']);
+  expect(parseFloorConfig({...config, project:{...config.project, repository:'example/app'}}).projects[0]?.repository).toBe('example/app');
+  expect(parseFloorConfig(config).projects[0]?.repository).toBeUndefined();
+  for (const repository of ['', ' ', null, 3]) {
+    expect(() => parseFloorConfig({orca:'orca', projects:[{...capple, repository}]})).toThrow();
+    expect(() => parseFloorConfig({...config, project:{...config.project, repository}})).toThrow();
+  }
+});

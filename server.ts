@@ -5,6 +5,7 @@ import { orcaAdapter, orcaCommand, unitView, type Unit, type UnitView } from './
 import { floorQueue, taskQueue, taskUnits, workerName, type Task } from './tasks';
 import { dispatchRuntime } from './dispatch';
 import { workerAccess } from './worker-access';
+import { handoffQueue } from './handoffs';
 
 const input = Bun.argv[2];
 if (!input) {
@@ -22,6 +23,7 @@ const dbPath = join(stateDir, 'forge.sqlite');
 const db = new Database(dbPath);
 db.run('PRAGMA busy_timeout=1000');
 const access = workerAccess(stateDir, origin);
+const orchestratorAccess = workerAccess(join(stateDir, 'orchestrator'), origin);
 const token = crypto.randomUUID();
 const files: Record<string, string> = { '/': 'floor.html', '/floor.css': 'floor.css', '/floor.js': 'floor.js' };
 const headers = {
@@ -30,13 +32,32 @@ const headers = {
   'X-Content-Type-Options': 'nosniff',
 };
 const data = (body: object, status = 200) => Response.json(body, { status, headers });
+db.run(`CREATE TABLE IF NOT EXISTS forge_native_launches (session TEXT PRIMARY KEY, state TEXT NOT NULL)`);
 
-function projectRuntime({orca: configuration, planner}: Enrollment) {
+async function startManaged(session: string, start: () => Promise<{worktreeId:string; paneKey:string}>,
+    tasks: {bind(id:string, pane:{worktreeId:string; paneKey:string}): void}) {
+  if (!db.run("INSERT OR IGNORE INTO forge_native_launches(session,state) VALUES (?,'launching')", [session]).changes) {
+    throw new Error('A previous native session launch is unconfirmed. Inspect the exact session and checkout in Orca before resolving it.');
+  }
+  try {
+    const pane = await start();
+    db.transaction(() => {
+      tasks.bind(session, pane);
+      db.run('DELETE FROM forge_native_launches WHERE session=?', [session]);
+    }).immediate();
+    return pane;
+  } catch (error) {
+    db.run("UPDATE forge_native_launches SET state='uncertain' WHERE session=?", [session]);
+    throw error;
+  }
+}
+
+function projectRuntime({orca: configuration, planner, repository}: Enrollment) {
   const {id, label} = configuration.project;
   const orca = orcaAdapter(configuration, orcaCommand(configuration.orca));
   const tasks = taskQueue(db, id);
   const dispatch = dispatchRuntime(configuration, dbPath, orca, tasks, access);
-  let openingPlanner = false;
+  let openingPlanner: Promise<void> | undefined;
   let observation: {units:UnitView[]; observedAt:number} | null = null;
   let source: 'connecting' | 'ready' | 'unavailable' = 'connecting';
 
@@ -52,6 +73,10 @@ function projectRuntime({orca: configuration, planner}: Enrollment) {
   }
   return {
     id,
+    label,
+    repository,
+    orca,
+    dispatch,
     tasks,
     planner,
     ready: () => source === 'ready' && fresh() !== null,
@@ -77,17 +102,26 @@ function projectRuntime({orca: configuration, planner}: Enrollment) {
         source = 'unavailable';
       }
     },
+    async ensurePlanner() {
+      if (!planner) throw new Error('Configure a managed planner first.');
+      if (!openingPlanner) {
+        openingPlanner = (async () => {
+          let binding = tasks.binding(planner.sessionId);
+          if (binding && binding.worktreeId !== planner.worktreeId) throw new Error('Stored planner binding differs from the configured worktree.');
+          if (!binding || !tasks.isReady(planner.sessionId)) {
+            binding = await startManaged(planner.sessionId,
+              () => dispatch.start('planner', planner.sessionId, planner.label, planner.worktreeId), tasks);
+          }
+          const unit: Unit = {id:planner.id, label:planner.label, lifetime:'persistent', role:'Read-only project planner', ...binding};
+          const [view] = await orca.snapshot([unit]);
+          if (!view?.canOpenTerminal) throw new Error('The exact planner destination is not confirmed in Orca.');
+        })().finally(() => { openingPlanner = undefined; });
+      }
+      return openingPlanner;
+    },
     async openPlanner() {
-      if (!planner) return data({error:'Configure a managed planner first.'}, 409);
-      if (openingPlanner) return data({error:'Planner is still opening.'}, 409);
-      openingPlanner = true;
-      try {
-        const binding = tasks.binding(planner.sessionId);
-        if (!binding || !tasks.isReady(planner.sessionId)) {
-          tasks.bind(planner.sessionId, await dispatch.start('planner', planner.sessionId, planner.label, planner.worktreeId));
-        }
-        return data({message:await orca.open(planner.id, 'terminal', enrolled(tasks.list()))});
-      } finally { openingPlanner = false; }
+      await this.ensurePlanner();
+      return data({message:await orca.open(planner!.id, 'terminal', enrolled(tasks.list()))});
     },
     async open(unit: string, action: 'terminal' | 'diff') {
       const units = enrolled(tasks.list(), true);
@@ -110,6 +144,53 @@ function projectRuntime({orca: configuration, planner}: Enrollment) {
 }
 
 const projects = new Map(config.projects.map(entry => [entry.orca.project.id, projectRuntime(entry)]));
+const handoffs = handoffQueue(db);
+const home = config.orchestrator && projects.get(config.orchestrator.projectId);
+const orchestratorDispatch = home && config.orchestrator && dispatchRuntime(
+  config.projects.find(entry => entry.orca.project.id === config.orchestrator!.projectId)!.orca,
+  dbPath, home.orca, home.tasks, orchestratorAccess);
+let openingOrchestrator: Promise<void> | undefined;
+let handingOff = false;
+
+async function openOrchestrator() {
+  const binding = config.orchestrator;
+  if (!binding || !home || !orchestratorDispatch) throw new Error('Configure a global orchestrator first.');
+  if (!openingOrchestrator) {
+    openingOrchestrator = (async () => {
+      let pane = home.tasks.binding(binding.sessionId);
+      if (pane && pane.worktreeId !== binding.worktreeId) throw new Error('Stored orchestrator binding differs from the configured worktree.');
+      if (!pane || !home.tasks.isReady(binding.sessionId)) {
+        pane = await startManaged(binding.sessionId,
+          () => orchestratorDispatch.start('orchestrator', binding.sessionId, 'Global orchestrator', binding.worktreeId), home.tasks);
+      }
+      const unit: Unit = {id:'orchestrator', label:'Global orchestrator', role:'Global orchestrator', lifetime:'persistent', ...pane};
+      await home.orca.open(unit.id, 'terminal', [unit]);
+    })().finally(() => { openingOrchestrator = undefined; });
+  }
+  await openingOrchestrator;
+}
+
+async function drainHandoffs() {
+  if (handingOff) return;
+  handingOff = true;
+  try {
+    for (;;) {
+      const item = handoffs.claim();
+      if (!item) break;
+      const project = projects.get(item.project);
+      try {
+        if (!project?.planner) {
+          handoffs.fail(item.id, 'The destination planner is no longer configured.');
+          continue;
+        }
+        await project.ensurePlanner();
+        handoffs.enqueue(item.id, project.planner.sessionId);
+      } catch (error) {
+        handoffs.uncertain(item.id, error instanceof Error ? error.message : 'Planner delivery is unconfirmed.');
+      }
+    }
+  } finally { handingOff = false; }
+}
 const queue = floorQueue(db, [...projects.keys()], config.concurrency);
 const orders = ['draft', 'approve', 'report', 'revise', 'feedback', 'close'];
 let navigating = false;
@@ -128,12 +209,13 @@ async function json(req: Request): Promise<Record<string, unknown> | null> {
 }
 
 const server = Bun.serve({
-  hostname:'127.0.0.1', port, maxRequestBodySize:16_384,
+  hostname:'127.0.0.1', port, maxRequestBodySize:100_000,
   async fetch(req) {
     if (req.headers.get('host') !== host) return data({error:'Invalid host.'}, 403);
     const {pathname, searchParams} = new URL(req.url);
     if (req.method === 'GET') {
-      if (pathname === '/api/floor') return data({projects:[...projects.values()].map(project => project.view()), capacity:queue.capacity(), token});
+      if (pathname === '/api/floor') return data({projects:[...projects.values()].map(project => project.view()), capacity:queue.capacity(), token,
+        orchestrator:{configured:!!config.orchestrator, handoffs:handoffs.list().map(item => ({...item, label:projects.get(item.project)?.label ?? 'Not enrolled'}))}});
       if (Object.hasOwn(files, pathname)) return new Response(Bun.file(new URL(files[pathname], import.meta.url)), {headers});
     }
     if (req.method !== 'POST') return data({error:'Not found.'}, 404);
@@ -152,8 +234,43 @@ const server = Bun.serve({
       return project.tasks.acknowledge(identity.session, identity.path, body.messageId)
         ? data({acknowledged:true}) : data({error:'Message is not claimed by this worker.'}, 409);
     }
+    if (['/api/orchestrator/heartbeat', '/api/orchestrator/list', '/api/orchestrator/handoff'].includes(pathname)) {
+      if (req.headers.has('origin')) return data({error:'Native orchestrator request required.'}, 403);
+      const body = await json(req);
+      const identity = typeof body?.session === 'string' ? orchestratorAccess.authenticate(body.session, req.headers.get('authorization')) : null;
+      const binding = config.orchestrator;
+      if (!identity || !binding || !home || identity.session !== binding.sessionId ||
+          identity.project !== binding.projectId || body?.cwd !== identity.path ||
+          !db.query('SELECT 1 FROM forge_seats WHERE id=? AND project=? AND path=?').get(identity.session, identity.project, identity.path)) {
+        return data({error:'Orchestrator session is not enrolled in this checkout.'}, 403);
+      }
+      if (pathname.endsWith('/heartbeat')) {
+        db.run('UPDATE forge_seats SET heartbeat=? WHERE id=? AND project=? AND path=?', [Date.now(),identity.session,identity.project,identity.path]);
+        return data({ready:true});
+      }
+      if (pathname.endsWith('/list')) return data({projects:[...projects.values()].map(project => ({id:project.id,label:project.label,repository:project.repository ?? null,planner:!!project.planner}))});
+      const {id, project:projectId, request, issueReference = '', issueText = ''} = body;
+      if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ||
+          typeof projectId !== 'string' || projectId.length > 512 || typeof request !== 'string' || !request.trim() || request.length > 8000 ||
+          typeof issueReference !== 'string' || issueReference.length > 1000 || typeof issueText !== 'string' || issueText.length > 4000) {
+        return data({error:'A stable handoff UUID, enrolled project and bounded original request are required.'}, 400);
+      }
+      const destination = projects.get(projectId);
+      if (!destination) return data({error:'Project is not enrolled. Ask the user to choose an enrolled project.'}, 404);
+      if (!destination.planner) return data({error:'This project has no configured planner. Ask the operator to configure it.'}, 409);
+      try {
+        handoffs.submit({id,project:projectId,request,issueReference,issueText});
+        const state = handoffs.list().find(item => item.id === id)!.state;
+        void drainHandoffs().catch(error => console.warn('Planner handoff queue paused:', error));
+        return data({id,project:projectId,state,message:`${destination.label}: handoff ${state}. Open this project's read-only planner in Orders. Delivery is not a plan, approval, or implementation.`});
+      } catch (error) { return data({error:error instanceof Error ? error.message : 'Handoff could not be saved.'}, 409); }
+    }
     if (req.headers.get('origin') !== origin || req.headers.get('x-forge-token') !== token) {
       return data({error:'Action must come from this dashboard. Reload if it was restarted.'}, 403);
+    }
+    if (pathname === '/api/orchestrator/open') {
+      try { await openOrchestrator(); return data({message:'Opened the global orchestrator in Orca.'}); }
+      catch (error) { return data({error:error instanceof Error ? error.message : 'Orchestrator could not be opened.'}, 502); }
     }
     const action = pathname.split('/').pop();
     if (pathname === '/api/open/terminal' || pathname === '/api/open/diff') {
@@ -229,6 +346,7 @@ async function drain() {
 
 async function collect() {
   await Promise.all([...projects.values()].map(project => project.collect()));
+  void drainHandoffs().catch(error => console.warn('Planner handoff queue paused:', error));
   void drain().catch(error => console.warn('Forge queue paused:', error));
   setTimeout(collect, 3_000);
 }

@@ -1,9 +1,15 @@
 {
   "orca": "orca-ide",
   "concurrency": 3,
+  "orchestrator": {
+    "projectId": "example-forge-repo-id",
+    "worktreeId": "example-forge-repo-id::/home/example/software-forge",
+    "sessionId": "9b5a56bf-fd54-4be2-8886-0d65904b2cf5"
+  },
   "projects": [
     {
       "id": "example-app-repo-id",
+      "repository": "example/example-app",
       "label": "Personal project",
       "planner": {
         "sessionId": "fbaedb0c-4311-4c54-ba2d-8899749fb571",
@@ -12,6 +18,7 @@
     },
     {
       "id": "example-forge-repo-id",
+      "repository": "https://github.com/example/software-forge",
       "label": "Software Forge",
       "planner": {
         "sessionId": "8b5a56bf-fd54-4be2-8886-0d65904b2cf5",
