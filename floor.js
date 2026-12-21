@@ -14,6 +14,8 @@ const alerts = new Map();
 let instructionRequest;
 let planningRequest;
 const reviewRequests = new Map();
+const reviewFeedback = new Map();
+const reviewPending = new Set();
 const keyFor = (project, id) => JSON.stringify([project, id]);
 const inScope = project => !scope || scope === project.id;
 const targetProject = () => scope
@@ -154,7 +156,7 @@ function renderOrders(floor) {
     const visible = inScope(project);
     visibleOrders ||= visible;
     const history = project.history.filter(event => event.taskId === task.id);
-    const key = JSON.stringify([task, history, project.label]);
+    const key = JSON.stringify([task, history, project.label, floor.token, floor.capacity, reviewPending.has(id)]);
     const previous = orderCards.get(id);
     if (previous?.key === key) {
       previous.card.hidden = !visible;
@@ -232,50 +234,85 @@ function renderOrders(floor) {
     if (task.state === 'reported' && task.canFollowUp) {
       prompt('Implementation feedback', 'Request implementation changes', 'feedback', 'feedback');
     }
+    const feedbackStatus = document.createElement('p');
+    feedbackStatus.className = 'review-feedback';
+    feedbackStatus.setAttribute('role', 'status');
+    feedbackStatus.textContent = reviewFeedback.get(id) ?? '';
     if (task.state === 'reported') {
       const request = document.createElement('button');
       request.type = 'button';
       request.textContent = 'Request review';
+      const activeReview = task.reviews?.some(review => ['launching', 'unconfirmed', 'reviewing'].includes(review.state));
+      const reason = !floor.token ? 'Dashboard disconnected.'
+        : task.reviewEvidence !== 'current' ? `Change evidence is not confirmed: ${task.reviewDetail}`
+        : activeReview && !reviewRequests.has(id) ? 'A review is already active or its launch is unconfirmed.'
+        : active >= limit && !reviewRequests.has(id) ? 'No review capacity is available.'
+        : '';
+      request.disabled = !!reason || reviewPending.has(id);
+      if (reason) {
+        const note = document.createElement('p');
+        note.className = 'note';
+        note.textContent = `Review unavailable: ${reason}`;
+        card.append(note);
+      }
       request.addEventListener('click', async () => {
         const requestId = reviewRequests.get(id) ?? crypto.randomUUID();
         reviewRequests.set(id, requestId);
-        if (await submitOrder('review', {...payload, attemptId:requestId}, request)) reviewRequests.delete(id);
+        await submitOrder('review', {...payload, attemptId:requestId}, request);
       });
       card.append(request);
-      if (task.reviewEvidence !== 'current') {
-        const note = document.createElement('p');
-        note.className = 'note';
-        note.textContent = `Review evidence unknown: ${task.reviewDetail}`;
-        card.append(note);
-      }
     }
     if (task.reviews?.length) {
-      const details = document.createElement('details');
-      const summary = document.createElement('summary');
-      summary.textContent = 'Reviews';
-      details.append(summary);
-      for (const review of task.reviews) {
+      const renderReview = (review, container) => {
         const item = document.createElement('p');
         item.className = 'task-text';
-        item.textContent = `${review.state} · evidence ${review.evidence} · session ${review.session ?? 'unknown'}${review.delivery ? ` · delivery ${review.delivery}` : ''}${review.outcome ? ` · ${review.outcome}` : ''}${review.detail ? ` · ${review.detail}` : ''}${review.findings ? `\n${review.findings}` : ''}`;
-        details.append(item);
+        const outcome = review.outcome === 'changes_requested' ? 'Changes requested'
+          : review.outcome === 'no_findings' ? 'No findings' : 'No outcome yet';
+        const evidence = review.evidence === 'current' ? 'Current: matches the confirmed plan and change'
+          : review.evidence === 'stale' ? 'Stale: the reviewed plan or change is no longer current'
+          : 'Unknown: a match to the current plan and change cannot be confirmed';
+        item.textContent = `${outcome} · ${review.state}\nEvidence ${evidence} · session ${review.session ?? 'unknown'}${review.delivery ? ` · findings delivery ${review.delivery}` : ''}${review.detail ? `\n${review.detail}` : ''}${review.findings ? `\n${review.findings}` : ''}`;
+        container.append(item);
         if (review.canOpen) {
           const open = document.createElement('button');
           open.type = 'button';
           open.textContent = 'Open reviewer';
           open.addEventListener('click', () => void submitOrder(navigation('terminal', project.id, `review-${review.id}`), payload, open));
-          details.append(open);
+          container.append(open);
         }
         if (review.state === 'reported' && review.outcome === 'changes_requested' && review.evidence === 'current') {
           const send = document.createElement('button');
           send.type = 'button';
           send.textContent = 'Send findings to worker';
+          send.disabled = !floor.token || reviewPending.has(id);
           send.addEventListener('click', () => void submitOrder('review-feedback', {...payload, attemptId:review.id}, send));
-          details.append(send);
+          container.append(send);
         }
+      };
+      const current = task.reviews.find(review => review.evidence === 'current');
+      const featured = current ?? task.reviews[0];
+      {
+        const panel = document.createElement('section');
+        panel.className = 'review-current';
+        const heading = document.createElement('h4');
+        heading.textContent = current ? 'Current review' : 'Latest review (not confirmed current)';
+        panel.append(heading);
+        renderReview(featured, panel);
+        card.append(panel);
       }
-      card.append(details);
+      const older = task.reviews.filter(review => review !== featured);
+      if (older.length) {
+        const details = document.createElement('details');
+        details.className = 'review-history';
+        details.open = previous?.card.querySelector('.review-history')?.open ?? false;
+        const summary = document.createElement('summary');
+        summary.textContent = current ? 'Other review history' : 'Review history (no confirmed current review)';
+        details.append(summary);
+        for (const review of older) renderReview(review, details);
+        card.append(details);
+      }
     }
+    card.append(feedbackStatus);
     if (task.canInspect) {
       button('Open worker', navigation('terminal', project.id, task.id));
       button('Open worktree diff', navigation('diff', project.id, task.id));
@@ -290,7 +327,8 @@ function renderOrders(floor) {
     }
     if (history.length || task.outcome) {
       const details = document.createElement('details');
-      details.open = previous?.card.querySelector('details')?.open ?? false;
+      details.open = previous?.card.querySelector('.task-history')?.open ?? false;
+      details.className = 'task-history';
       const summary = document.createElement('summary');
       summary.textContent = 'History';
       details.append(summary);
@@ -310,14 +348,24 @@ function renderOrders(floor) {
 }
 async function submitOrder(action, body, button) {
   if (!snapshot?.token || button.disabled) return false;
+  const reviewAction = action === 'review' || action === 'review-feedback';
+  const id = keyFor(body.project, body.id);
+  if (reviewAction && reviewPending.has(id)) return false;
   pending.add(button);
+  if (reviewAction) reviewPending.add(id);
   button.disabled = true;
   const project = snapshot.projects.find(row => row.id === body.project);
   const feedback = message => {
-    if (inScope(project)) $('order-feedback').textContent = `${project.label}: ${message}`;
+    if (reviewAction) {
+      const text = `${action === 'review' ? 'Review request' : 'Send findings'}: ${message}`;
+      reviewFeedback.set(id, text);
+      const status = orderCards.get(id)?.card.querySelector('.review-feedback');
+      if (status) status.textContent = text;
+    } else if (inScope(project)) $('order-feedback').textContent = `${project.label}: ${message}`;
   };
   const navigates = action.startsWith('/api/open/');
-  feedback(action === 'approve' ? 'Dispatching with Orca…' : navigates ? 'Asking Orca…' : 'Saving…');
+  feedback(action === 'review' ? 'Requesting review…' : action === 'review-feedback' ? 'Sending findings…'
+    : action === 'approve' ? 'Dispatching with Orca…' : navigates ? 'Asking Orca…' : 'Saving…');
   try {
     const headers = { 'x-forge-token':snapshot.token };
     if (!navigates) headers['Content-Type'] = 'application/json';
@@ -326,13 +374,19 @@ async function submitOrder(action, body, button) {
     });
     const result = await response.json();
     feedback(result.error ?? result.message);
+    if (action === 'review' && response.ok) reviewRequests.delete(id);
     return response.ok;
   } catch {
     feedback('Dashboard request unconfirmed. Recheck Orders before sending again.');
     return false;
   } finally {
     pending.delete(button);
-    button.disabled = false;
+    if (reviewAction) {
+      reviewPending.delete(id);
+      const card = orderCards.get(id);
+      if (card) card.key = null;
+      renderOrders(snapshot);
+    } else button.disabled = false;
     renderOrderActions();
   }
 }

@@ -168,7 +168,11 @@ function sample(checkout: string, baseline: string) {
   if (base !== baseline || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head) || head.length !== baseline.length) {
     throw new Error('Baseline must be an exact commit object ID');
   }
-  git(checkout, 'merge-base', '--is-ancestor', baseline, head);
+  try { git(checkout, 'merge-base', '--is-ancestor', baseline, head); }
+  catch (error) {
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 1) throw new Error('Baseline is not an ancestor of HEAD');
+    throw error;
+  }
   for (const commit of [baseline, head]) {
     if (records(git(checkout, 'ls-tree', '-r', '-z', commit)).some(entry => entry.subarray(0, 7).toString() === '160000 ')) {
       throw new Error('Submodules are not supported');
@@ -258,6 +262,29 @@ export async function captureChange(checkoutPath: string, baseline: ReviewBaseli
     throw new Error('Repository does not match the baseline binding');
   }
   return evidence;
+}
+
+/** Describe capture failures without exposing paths, command output, or repository contents. */
+export function reviewEvidenceDetail(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  const details: Record<string, string> = {
+    'Baseline is not an ancestor of HEAD': 'The pinned baseline is not an ancestor of the current commit. Inspect the original checkout history in Orca; do not replace the baseline.',
+    'Repository does not match the baseline binding': 'The checkout no longer matches its pinned baseline binding. Inspect the original worktree in Orca; do not substitute another checkout.',
+    'Submodules are not supported': 'The checkout contains submodules, which review evidence cannot capture. Inspect the changes in Orca.',
+    'Unsupported or unmerged index entry': 'The Git index contains unmerged or unsupported entries. Resolve conflicts or inspect the index in the original checkout, then capture evidence again.',
+    'Unsupported index flags': 'The Git index contains unsupported visibility flags. Inspect and clear those flags in the original checkout, then capture evidence again.',
+    'Worktree changed during capture': 'The worktree changed while evidence was captured. Wait for writes to finish, then capture evidence again.',
+    'Repository changed during capture': 'The repository changed while evidence was captured. Wait for writes to finish, then capture evidence again.',
+    'Unsupported worktree entry': 'The checkout contains an unsupported file type. Inspect the original checkout in Orca.',
+    'Symlink in Git path': 'A tracked path traverses a symlink and cannot be captured safely. Inspect the original checkout in Orca.',
+    'A bound baseline is required': 'The saved baseline binding is invalid. Inspect the original task and checkout in Orca; do not infer a replacement baseline.',
+  };
+  if (Object.hasOwn(details, message)) return details[message];
+  if (typeof error === 'object' && error !== null && 'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+    return 'A checkout, Git executable, or required file is unavailable. Inspect the original checkout and Git installation, then capture evidence again.';
+  }
+  return 'Git evidence could not be captured or verified. Inspect the original checkout and its baseline in Orca; do not infer a replacement baseline.';
 }
 
 /** Compare the complete captured evidence rather than trusting a supplied identity alone. */

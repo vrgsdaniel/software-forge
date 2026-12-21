@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { captureBaseline, captureChange, renderReviewPatch, sameReviewEvidence } from './review-evidence';
+import { captureBaseline, captureChange, renderReviewPatch, reviewEvidenceDetail, sameReviewEvidence } from './review-evidence';
 
 let root: string;
 const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], {
@@ -25,6 +25,14 @@ beforeEach(() => {
   git('commit', '-qm', 'baseline');
 });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+test('evidence diagnostics identify actionable failures without exposing raw errors', () => {
+  expect(reviewEvidenceDetail(new Error('Unsupported index flags'))).toContain('visibility flags');
+  expect(reviewEvidenceDetail(new Error('Baseline is not an ancestor of HEAD'))).toContain('original checkout history');
+  expect(reviewEvidenceDetail(Object.assign(new Error('/private/path'), { code:'ENOENT' }))).not.toContain('/private/path');
+  expect(reviewEvidenceDetail(new Error('git failed with /private/path and secret'))).toBe(
+    'Git evidence could not be captured or verified. Inspect the original checkout and its baseline in Orca; do not infer a replacement baseline.');
+});
 
 test('pins committed, staged, unstaged, untracked, binary and symlink contents', async () => {
   const baseline = await captureBaseline(root);

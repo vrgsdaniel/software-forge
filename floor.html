@@ -23,12 +23,17 @@
       <button id="send-instruction" type="submit" disabled>Send instruction</button>
     </form>
     <p class="note">Responses stay in the native omp session. Open the orchestrator to read them.</p>
-    <ul id="orchestrator-instructions" aria-label="Recent instructions"></ul>
+    <details>
+      <summary>Instruction history</summary>
+      <ul id="orchestrator-instructions" aria-label="Recent instructions"></ul>
+    </details>
     <p id="orchestrator-feedback" role="status"></p>
-    <h3>Handoff status</h3>
-    <p class="note">Handoffs across all projects, regardless of the project filter.</p>
-    <ul id="orchestrator-handoffs"></ul>
-    <p id="empty-handoffs" class="note" hidden>No orchestrator handoffs.</p>
+    <details>
+      <summary>Handoff history</summary>
+      <p class="note">Handoffs across all projects, regardless of the project filter.</p>
+      <ul id="orchestrator-handoffs"></ul>
+      <p id="empty-handoffs" class="note" hidden>No orchestrator handoffs.</p>
+    </details>
   </section>
   <div class="scope">
     <label for="project-filter">Project</label>

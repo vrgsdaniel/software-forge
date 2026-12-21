@@ -25,6 +25,8 @@ const matches = (attempt: ReviewAttempt, identity: ReviewIdentity | null | undef
   attempt.brief === identity.brief && attempt.patch === identity.patch && attempt.patchId === identity.patchId && bindingEquals(attempt.worker, identity.worker);
 const decode = (row: Row): ReviewAttempt => ({ ...row, worker: JSON.parse(row.worker), reviewer: row.reviewer ? JSON.parse(row.reviewer) : null });
 
+const reviewContext = 'This is a patch-only review. The approved brief is the only issue context available; the baseline commit ID identifies the baseline but its files are not accessible. The patch contains committed, staged and unstaged diffs plus untracked files; these are successive layers, not interchangeable snapshots. No worker conversation or report is supplied. If the supplied material is insufficient, state that limitation in your findings rather than assuming missing context.';
+
 /** Persistence only: callers must obtain fresh, unambiguous identity from their evidence source. */
 export function reviewStore(db: Database, project: string) {
   db.run(`CREATE TABLE IF NOT EXISTS forge_review_attempts (
@@ -85,10 +87,10 @@ export function reviewStore(db: Database, project: string) {
       });
     },
     /** This is the entire reviewer-visible handoff, not an attempt or worker record. */
-    payload(taskId: string, id: string, current: ReviewIdentity | null): { reviewAttemptId: string; planVersion: number; brief: string; patch: string } | null {
+    payload(taskId: string, id: string, current: ReviewIdentity | null): { reviewAttemptId: string; planVersion: number; brief: string; patch: string; context: string } | null {
       const a = get(taskId, id);
       if (!a || !matches(a, current) || !['launching', 'unconfirmed', 'reviewing'].includes(a.state)) return null;
-      return { reviewAttemptId: a.id, planVersion: a.planVersion, brief: a.brief, patch: a.patch };
+      return { reviewAttemptId: a.id, planVersion: a.planVersion, brief: a.brief, patch: a.patch, context: reviewContext };
     },
     assign(taskId: string, id: string, reviewer: ReviewBinding, seat: string, current: ReviewIdentity | null): boolean {
       if (!validBinding(reviewer) || !seat || reviewer.sessionId !== seat) return false;
@@ -98,7 +100,7 @@ export function reviewStore(db: Database, project: string) {
         if (a.state === 'reviewing') return !!a.reviewer && bindingEquals(a.reviewer, reviewer) && a.reviewerSeat === seat;
         if (a.state !== 'launching' && a.state !== 'unconfirmed') return false;
         if (db.query('SELECT 1 FROM forge_review_attempts WHERE reviewerSeat=?').get(seat)) return false;
-        const payload = JSON.stringify({ reviewAttemptId: a.id, planVersion: a.planVersion, brief: a.brief, patch: a.patch });
+        const payload = JSON.stringify({ reviewAttemptId: a.id, planVersion: a.planVersion, brief: a.brief, patch: a.patch, context: reviewContext });
         const mail = db.query<{ id: number }, [string, string]>("INSERT INTO forge_mail(seat,text) VALUES (?,?) RETURNING id").get(seat, payload)!;
         update(taskId, id, "reviewer=?, reviewerSeat=?, handoffMailId=?, state='reviewing', launchError=NULL", [JSON.stringify(reviewer), seat, mail.id]);
         return true;
