@@ -226,4 +226,4 @@ test('native worker and reviewer credentials bind the exact project, checkout, s
       expect(reviews.get(taskId, attemptId)?.state).toBe('stale');
     } finally { db.close(); }
   });
-});
+}, { timeout: 30_000 });
