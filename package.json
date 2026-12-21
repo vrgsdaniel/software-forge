@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "setup": "bun install --frozen-lockfile",
-    "build": "bun build ./server.ts --target=bun --outdir=dist && cp floor.html floor.css floor.js planner.sh worker.sh orchestrator.sh inbox.ts orchestrator.ts tasks.ts worker-access.ts dist/",
+    "build": "bun build ./server.ts --target=bun --outdir=dist && cp floor.html floor.css floor.js planner.sh worker.sh reviewer.sh orchestrator.sh inbox.ts orchestrator.ts tasks.ts worker-access.ts dist/",
     "lint": "eslint .",
     "test": "bun test",
     "typecheck": "tsc --noEmit"

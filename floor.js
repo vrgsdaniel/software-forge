@@ -13,6 +13,7 @@ const pending = new WeakSet();
 const alerts = new Map();
 let instructionRequest;
 let planningRequest;
+const reviewRequests = new Map();
 const keyFor = (project, id) => JSON.stringify([project, id]);
 const inScope = project => !scope || scope === project.id;
 const targetProject = () => scope
@@ -137,7 +138,7 @@ function renderOrderActions() {
 function renderOrders(floor) {
   renderOrderActions();
   const { active, queued, limit } = floor.capacity;
-  $('capacity').textContent = `${active} / ${limit} worker slots in use · ${queued} queued`;
+  $('capacity').textContent = `${active} / ${limit} execution slots in use · ${queued} queued`;
   $('planning-requests').replaceChildren(...floor.orchestrator.handoffs.filter(item => !scope || item.project === scope).map(item => {
     const row = document.createElement('li');
     row.textContent = `${item.label} · Planning request ${item.state}${item.detail ? `: ${item.detail}` : ''}`;
@@ -172,6 +173,26 @@ function renderOrders(floor) {
     brief.className = 'task-text';
     brief.textContent = task.brief;
     card.append(title, state, brief);
+    if (task.state !== 'closed') {
+      const label = document.createElement('label');
+      label.className = 'auto-review';
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.checked = !!task.autoReview?.enabled;
+      toggle.addEventListener('change', async () => {
+        const enabled = toggle.checked;
+        if (!await submitOrder('auto-review', {...payload, enabled}, toggle)) toggle.checked = !enabled;
+      });
+      label.append(toggle, document.createTextNode(' Automatically review once and return requested changes'));
+      card.append(label);
+      if (task.autoReview?.enabled) {
+        const note = document.createElement('p');
+        note.className = 'note';
+        const phase = task.autoReview.phase === 'finished' ? 'finished (one round)' : task.autoReview.phase;
+        note.textContent = `Automatic review: ${phase}${task.autoReview.reason ? ` · ${task.autoReview.reason}` : ''}`;
+        card.append(note);
+      }
+    }
     const payload = {project:project.id, id:task.id, revision:task.revision};
     const button = (label, action) => {
       const element = document.createElement('button');
@@ -210,6 +231,50 @@ function renderOrders(floor) {
     }
     if (task.state === 'reported' && task.canFollowUp) {
       prompt('Implementation feedback', 'Request implementation changes', 'feedback', 'feedback');
+    }
+    if (task.state === 'reported') {
+      const request = document.createElement('button');
+      request.type = 'button';
+      request.textContent = 'Request review';
+      request.addEventListener('click', async () => {
+        const requestId = reviewRequests.get(id) ?? crypto.randomUUID();
+        reviewRequests.set(id, requestId);
+        if (await submitOrder('review', {...payload, attemptId:requestId}, request)) reviewRequests.delete(id);
+      });
+      card.append(request);
+      if (task.reviewEvidence !== 'current') {
+        const note = document.createElement('p');
+        note.className = 'note';
+        note.textContent = `Review evidence unknown: ${task.reviewDetail}`;
+        card.append(note);
+      }
+    }
+    if (task.reviews?.length) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Reviews';
+      details.append(summary);
+      for (const review of task.reviews) {
+        const item = document.createElement('p');
+        item.className = 'task-text';
+        item.textContent = `${review.state} · evidence ${review.evidence} · session ${review.session ?? 'unknown'}${review.delivery ? ` · delivery ${review.delivery}` : ''}${review.outcome ? ` · ${review.outcome}` : ''}${review.detail ? ` · ${review.detail}` : ''}${review.findings ? `\n${review.findings}` : ''}`;
+        details.append(item);
+        if (review.canOpen) {
+          const open = document.createElement('button');
+          open.type = 'button';
+          open.textContent = 'Open reviewer';
+          open.addEventListener('click', () => void submitOrder(navigation('terminal', project.id, `review-${review.id}`), payload, open));
+          details.append(open);
+        }
+        if (review.state === 'reported' && review.outcome === 'changes_requested' && review.evidence === 'current') {
+          const send = document.createElement('button');
+          send.type = 'button';
+          send.textContent = 'Send findings to worker';
+          send.addEventListener('click', () => void submitOrder('review-feedback', {...payload, attemptId:review.id}, send));
+          details.append(send);
+        }
+      }
+      card.append(details);
     }
     if (task.canInspect) {
       button('Open worker', navigation('terminal', project.id, task.id));

@@ -22,10 +22,10 @@ export function dispatchRuntime(config: Config, dbPath: string, orca: OrcaDispat
       throw new Error('This exact omp session is still held or cannot be verified. No replacement was launched.');
     }
   }
-  async function start(role: 'planner' | 'worker' | 'orchestrator', session: string, name: string, existing?: string) {
+  async function start(role: 'planner' | 'worker' | 'orchestrator' | 'reviewer', session: string, name: string, existing?: string) {
     const worker = role !== 'planner' ? access : undefined;
-    if (role !== 'planner' && !worker) throw new Error(`${role === 'worker' ? 'Worker inbox' : 'Orchestrator'} transport is not configured.`);
-    if (existing) await requireFree(session);
+    if (role !== 'planner' && !worker) throw new Error(`${role} inbox transport is not configured.`);
+    if (existing || role === 'reviewer') await requireFree(session);
     const script = join(import.meta.dir, `${role}.sh`);
     const prepare = (path: string) => {
       seats.seat(session, path);

@@ -38,7 +38,7 @@ interface InboxAPI {
     label: string;
     description: string;
     parameters: unknown;
-    execute(id: string, args: { title: string; brief: string; taskId?: string; version?: number },
+    execute(id: string, args: { title: string; brief: string; taskId?: string; version?: number; attemptId?: string; outcome?: string; findings?: string },
       signal: unknown, update: unknown, ctx: InboxContext): Promise<{
       content: { type: 'text'; text: string }[];
       details: Record<string, unknown>;
@@ -135,9 +135,57 @@ export default function forgeInbox(pi: InboxAPI) {
     workerInbox(pi, seat, process.env.FORGE_ORCHESTRATOR_CREDENTIALS, '/api/orchestrator/inbox');
     return;
   }
+  if (role === 'reviewer') {
+    const file = process.env.FORGE_WORKER_CREDENTIALS;
+    if (!file) return;
+    workerInbox(pi, seat, file);
+    pi.on('tool_call', event => {
+      if (event.toolName !== 'forge_review_report') return { block:true, reason:'Reviewers can only report findings.' };
+    });
+    const z = pi.zod;
+    pi.registerTool({
+      name:'forge_review_report', label:'Report review',
+      description:'Record findings and outcome for the assigned review attempt.',
+      parameters:z.object({attemptId:z.string().min(1), outcome:z.string().min(1).max(64), findings:z.string().min(1).max(8000)}),
+      async execute(_id, args, _signal, _update, ctx) {
+        const credentials = readWorkerCredentials(file);
+        if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat ||
+            credentials.session !== seat || ctx.cwd !== credentials.path) throw new Error('Reviewer session or checkout does not match.');
+        const response = await fetch(`${credentials.origin}/api/reviews/report`, {
+          method:'POST', redirect:'error', signal:AbortSignal.timeout(10_000),
+          headers:{'Content-Type':'application/json', Authorization:`Bearer ${credentials.token}`},
+          body:JSON.stringify({session:seat, cwd:ctx.cwd, attemptId:args.attemptId, outcome:args.outcome, findings:args.findings}),
+        });
+        const result = await response.json() as {error?:string};
+        if (!response.ok) throw new Error(result.error ?? 'Review report was not confirmed.');
+        return {content:[{type:'text', text:'Review report recorded for this attempt.'}], details:{}};
+      },
+    });
+    return;
+  }
   if (role === 'worker') {
     const file = process.env.FORGE_WORKER_CREDENTIALS;
-    if (file) workerInbox(pi, seat, file);
+    if (!file) return;
+    workerInbox(pi, seat, file);
+    const z = pi.zod;
+    pi.registerTool({
+      name:'forge_worker_report', label:'Report task completion',
+      description:'Report the outcome of your assigned task after completing your work.',
+      parameters:z.object({taskId:z.string().min(1), outcome:z.string().min(1).max(4000)}),
+      async execute(_id, args, _signal, _update, ctx) {
+        const credentials = readWorkerCredentials(file);
+        if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat ||
+            credentials.session !== seat || ctx.cwd !== credentials.path) throw new Error('Worker session or checkout does not match.');
+        const response = await fetch(`${credentials.origin}/api/workers/report`, {
+          method:'POST', redirect:'error', signal:AbortSignal.timeout(10_000),
+          headers:{'Content-Type':'application/json', Authorization:`Bearer ${credentials.token}`},
+          body:JSON.stringify({session:seat, cwd:ctx.cwd, taskId:args.taskId, outcome:args.outcome}),
+        });
+        const result = await response.json() as {error?:string};
+        if (!response.ok) throw new Error(result.error ?? 'Worker report was not confirmed.');
+        return {content:[{type:'text', text:'Worker report recorded for this task.'}], details:{}};
+      },
+    });
     return;
   }
   const { FORGE_DB: file, FORGE_PROJECT: project } = process.env;

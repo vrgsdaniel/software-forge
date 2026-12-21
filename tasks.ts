@@ -35,6 +35,7 @@ export function taskQueue(db: Database, project: string) {
   db.run(`CREATE TABLE IF NOT EXISTS forge_panes (
     seat TEXT PRIMARY KEY, worktreeId TEXT NOT NULL, paneKey TEXT NOT NULL
   )`);
+  db.run('CREATE TABLE IF NOT EXISTS forge_review_slots (id TEXT PRIMARY KEY, project TEXT NOT NULL)');
 
   const get = (id: string) => db.query<Task, [string, string]>('SELECT * FROM forge_tasks WHERE project = ? AND id = ?').get(project, id);
   const history = (id: string, label: string, text: string) => db.run('INSERT INTO forge_history(taskId,label,text) VALUES (?,?,?)', [id,label,text]);
@@ -126,7 +127,7 @@ export function taskQueue(db: Database, project: string) {
         const seat = task.seat ?? task.id;
         const prompt = task.feedback ? `Implementation feedback for ${task.title}:\n\n${task.feedback}`
           : `Approved Software Forge task: ${task.title}\n\n${task.brief}`;
-        mail(seat, `${prompt}\n\nWork only in this task checkout. Do not commit, push or merge. Report changed files, checks run, and open items in this session.`);
+        mail(seat, `${prompt}\n\nWork only in this task checkout. Do not commit, push or merge. When your work is finished, use forge_worker_report with taskId ${task.id} and a concise summary of changed files, checks run, and open items. Call it only after implementation is complete. If the tool is unavailable, report in this session for the operator to record.`);
         db.run("UPDATE forge_tasks SET state='delegated', worktreeId=?, paneKey=?, seat=?, feedback=NULL WHERE id=?",
           [worker.worktreeId, worker.paneKey, seat, id]);
         history(id, 'Worker inbox', task.seat ? 'Feedback queued to the existing session.' : 'Approved brief queued to the new worker session.');
@@ -168,8 +169,9 @@ export function taskQueue(db: Database, project: string) {
 
 export function floorQueue(db: Database, projects: string[], limit: number) {
   const enrolled = JSON.stringify(projects);
-  const capacity = db.query<{active:number; queued:number}, [string]>(`SELECT
-    count(CASE WHEN state IN ('launching','delegated','unconfirmed') THEN 1 END) active,
+  const capacity = db.query<{active:number; queued:number}, [string, string]>(`SELECT
+    count(CASE WHEN state IN ('launching','delegated','unconfirmed') THEN 1 END) +
+      (SELECT count(*) FROM forge_review_slots WHERE project IN (SELECT value FROM json_each(?))) active,
     count(CASE WHEN state='queued' THEN 1 END) queued FROM forge_tasks
     WHERE project IN (SELECT value FROM json_each(?))`);
   const claim = db.query<Task & {project:string}, [number, string, string]>(`UPDATE forge_tasks
@@ -179,13 +181,13 @@ export function floorQueue(db: Database, projects: string[], limit: number) {
       ORDER BY approvedAt, rowid LIMIT 1
     ) RETURNING *`);
   return {
-    capacity: () => ({...capacity.get(enrolled)!, limit}),
+    capacity: () => ({...capacity.get(enrolled, enrolled)!, limit}),
     claim: db.transaction((ready: string[]) => {
       const now = Date.now();
       db.run(`UPDATE forge_tasks SET state='unconfirmed' WHERE state='launching'
         AND project IN (SELECT value FROM json_each(?)) AND coalesce(approvedAt,createdAt) < ?`,
         [enrolled, now - 150_000]);
-      if (capacity.get(enrolled)!.active >= limit) return null;
+      if (capacity.get(enrolled, enrolled)!.active >= limit) return null;
       return claim.get(now, enrolled, JSON.stringify(ready));
     }).immediate,
   };
