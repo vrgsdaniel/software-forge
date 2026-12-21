@@ -142,7 +142,7 @@ export default function forgeInbox(pi: InboxAPI) {
   }
   const { FORGE_DB: file, FORGE_PROJECT: project } = process.env;
   if (role !== 'planner' || !file || !project) return;
-  const allowed = ['read', 'grep', 'glob', 'forge_plan'];
+  const allowed = ['read', 'grep', 'glob', 'forge_plan', 'forge_revise'];
   let db: Database | undefined;
   let path: string | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -174,20 +174,29 @@ export default function forgeInbox(pi: InboxAPI) {
   const z = pi.zod;
   pi.registerTool({
     name: 'forge_plan', label: 'Propose plan',
-    description: 'Save a title and brief with acceptance criteria for human approval. For revisions include the exact task ID and version from its feedback.',
-    parameters: z.object({ title: z.string().min(1).max(80), brief: z.string().min(1).max(4000),
-      taskId: z.string().optional(), version: z.number().int().positive().optional() }),
+    description: 'Create a new plan for human approval. Do not include a task ID or version; use forge_revise for requested changes.',
+    parameters: z.object({ title: z.string().min(1).max(80), brief: z.string().min(1).max(4000) }),
     async execute(_id, args, _signal, _update, ctx) {
       const connection = connect(ctx);
       const title = args.title.trim(), brief = args.brief.trim();
       if (!title || !brief) throw new Error('Title and brief are required.');
-      const queue = taskQueue(connection, project);
-      if (args.taskId != null || args.version != null) {
-        if (!args.taskId || !args.version || !queue.revise(args.taskId, args.version, title, brief, seat)) {
-          throw new Error('Revision no longer matches an outstanding request for this planner.');
-        }
-      } else queue.save(title, brief, seat);
+      taskQueue(connection, project).save(title, brief, seat);
       return { content: [{ type: 'text', text: 'Plan saved for approval in Factory Floor. No worker was started.' }], details: {} };
+    },
+  });
+  pi.registerTool({
+    name: 'forge_revise', label: 'Revise plan',
+    description: 'Return a requested plan revision using the exact task ID and version supplied with the feedback.',
+    parameters: z.object({ title: z.string().min(1).max(80), brief: z.string().min(1).max(4000),
+      taskId: z.string().min(1), version: z.number().int().positive() }),
+    async execute(_id, args, _signal, _update, ctx) {
+      const connection = connect(ctx);
+      const title = args.title.trim(), brief = args.brief.trim();
+      if (!title || !brief) throw new Error('Title and brief are required.');
+      if (!args.taskId || !args.version || !taskQueue(connection, project).revise(args.taskId, args.version, title, brief, seat)) {
+        throw new Error('Revision no longer matches an outstanding request for this planner.');
+      }
+      return { content: [{ type: 'text', text: 'Revised plan saved for approval in Factory Floor. No worker was started.' }], details: {} };
     },
   });
   pi.on('session_start', async (_event, ctx) => {
