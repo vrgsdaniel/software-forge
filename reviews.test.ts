@@ -32,7 +32,8 @@ test('assignment hands only the pinned snapshot to the assigned reviewer and gat
     const mail = db.query<{ id: number; seat: string; text: string }, []>('SELECT id,seat,text FROM forge_mail').get()!;
     expect(a.handoffMailId).toBe(mail.id);
     expect(mail.seat).toBe('review-seat');
-    expect(JSON.parse(mail.text)).toEqual({ reviewAttemptId: 'review-1', planVersion: 2, brief: identity.brief, patch: identity.patch });
+    expect(JSON.parse(mail.text)).toEqual({ reviewAttemptId: 'review-1', planVersion: 2, brief: identity.brief, patch: identity.patch,
+      context: expect.stringContaining('patch-only review') });
     expect(mail.text).not.toContain(worker.sessionId);
     expect(store.report('task', 'review-1', reviewer, 'Fix the edge case', 'changes_requested', identity)).toBe(false);
     handed(db, mail.id);

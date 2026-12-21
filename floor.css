@@ -16,6 +16,12 @@ output[data-source="unavailable"] { color:var(--rust); }
 .scope { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; margin-bottom:.8rem; }
 .orchestrator { margin-bottom:.8rem; border:1px solid var(--line); border-radius:.65rem; padding:1.05rem; background:var(--panel); }
 .orchestrator h3 { margin-top:.8rem; }
+.orchestrator details { margin-top:.8rem; }
+summary { cursor:pointer; }
+summary:focus-visible { outline:2px solid var(--gold); outline-offset:3px; }
+.review-current { border-left:3px solid var(--gold); padding:.5rem .75rem; margin:.8rem 0; background:var(--card); overflow-wrap:anywhere; }
+.review-current h4 { margin:0; }
+.review-feedback:not(:empty) { color:var(--gold); margin:.6rem 0; overflow-wrap:anywhere; }
 #orchestrator-feedback:not(:empty) { color:var(--gold); margin-top:.6rem; overflow-wrap:anywhere; }
 #orchestrator-handoffs { display:grid; gap:.4rem; padding:0; margin:.6rem 0 0; list-style:none; }
 #orchestrator-handoffs:empty { display:none; }

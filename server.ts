@@ -7,7 +7,7 @@ import { dispatchRuntime } from './dispatch';
 import { workerAccess } from './worker-access';
 import { handoffQueue } from './handoffs';
 import { instructionQueue } from './instructions';
-import { captureBaseline, captureChange, renderReviewPatch, type ReviewBaseline } from './review-evidence';
+import { captureBaseline, captureChange, renderReviewPatch, reviewEvidenceDetail, type ReviewBaseline } from './review-evidence';
 import { reviewStore, type ReviewIdentity, type ReviewOutcome } from './reviews';
 import { autoReviewStore } from './auto-review';
 import { recordWorkerReport } from './worker-report';
@@ -61,6 +61,8 @@ async function startManaged(session: string, start: () => Promise<{worktreeId:st
   }
 }
 
+class ReviewIdentityError extends Error {}
+
 function projectRuntime({orca: configuration, planner, repository}: Enrollment) {
   const {id, label} = configuration.project;
   const orca = orcaAdapter(configuration, orcaCommand(configuration.orca));
@@ -71,16 +73,23 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
   reviews.recoverLaunching();
   const evidence = new Map<string, {identity:ReviewIdentity | null; detail:string; observedAt:number}>();
   async function currentIdentity(task: Task): Promise<ReviewIdentity> {
-    if (!task.seat || !task.worktreeId || !task.paneKey) throw new Error('Original worker session or worktree is not confirmed.');
+    if (!task.seat || !task.worktreeId || !task.paneKey) throw new ReviewIdentityError('The original worker session or worktree is not confirmed. Inspect the task in Orca.');
     const base = db.query<{path:string; worktreeId:string; baseline:string}, [string, string]>(
       'SELECT path,worktreeId,baseline FROM forge_review_baselines WHERE project=? AND taskId=?').get(id, task.id);
     const seat = db.query<{path:string}, [string, string]>('SELECT path FROM forge_seats WHERE project=? AND id=?').get(id, task.seat);
-    if (!base || !seat || base.path !== seat.path || base.worktreeId !== task.worktreeId) throw new Error('The original checkout or its baseline is unavailable or mismatched.');
-    await orca.confirmWorktree(task.worktreeId, seat.path);
-    const [worker] = await orca.snapshot([{id:task.id, label:task.title, role:'Builder', lifetime:'task',
-      worktreeId:task.worktreeId, paneKey:task.paneKey}]);
-    if (!worker?.canOpenTerminal) throw new Error('The exact original worker session is not confirmed in Orca.');
-    const captured = await captureChange(seat.path, JSON.parse(base.baseline) as ReviewBaseline);
+    if (!base) throw new ReviewIdentityError('No pinned baseline was saved for this task. Inspect the original task in Orca; do not infer a replacement baseline.');
+    if (!seat || base.path !== seat.path || base.worktreeId !== task.worktreeId) throw new ReviewIdentityError('The original checkout does not match the saved baseline. Inspect the original worktree in Orca.');
+    try { await orca.confirmWorktree(task.worktreeId, seat.path); }
+    catch { throw new ReviewIdentityError('Orca could not confirm the original worktree. Inspect the task and worktree in Orca.'); }
+    let worker;
+    try {
+      [worker] = await orca.snapshot([{id:task.id, label:task.title, role:'Builder', lifetime:'task',
+        worktreeId:task.worktreeId, paneKey:task.paneKey}]);
+    } catch { throw new ReviewIdentityError('Orca could not confirm the original worker session. Inspect the task in Orca.'); }
+    if (!worker?.canOpenTerminal) throw new ReviewIdentityError('The exact original worker session is not confirmed in Orca. Inspect the task session in Orca.');
+    let captured;
+    try { captured = await captureChange(seat.path, JSON.parse(base.baseline) as ReviewBaseline); }
+    catch (error) { throw new ReviewIdentityError(reviewEvidenceDetail(error)); }
     return {planVersion:task.revision, brief:`${task.title}\n\n${task.brief}`,
       patch:JSON.stringify(renderReviewPatch(captured)), patchId:captured.identity,
       worker:{worktreeId:task.worktreeId, paneKey:task.paneKey, sessionId:task.seat}};
@@ -128,7 +137,7 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
             delivery:seat ? tasks.mailState(seat) : null,
             autoReview:automatic.get(id),
             reviewEvidence:recent?.identity ? 'current' : 'unknown',
-            reviewDetail:recent?.detail ?? 'Change evidence has not been confirmed.',
+            reviewDetail:recent?.detail ?? (current ? 'Change evidence has not been confirmed. Inspect the original task and checkout in Orca.' : 'Orca inventory is unavailable or out of date. Restore the Orca connection and inspect the original task.'),
             reviews:reviews.list(id).map(review => ({id:review.id, state:review.state, outcome:review.outcome,
               findings:review.findings, detail:review.launchError, canOpen:!!review.reviewer,
               delivery:review.handoffMailId ? db.query<{state:string}, [number]>('SELECT state FROM forge_mail WHERE id=?').get(review.handoffMailId)?.state ?? 'unknown' : null,
@@ -156,7 +165,7 @@ function projectRuntime({orca: configuration, planner, repository}: Enrollment) 
             }
             evidence.set(task.id, {identity, detail:'', observedAt:Date.now()});
           } catch (error) {
-            evidence.set(task.id, {identity:null, detail:error instanceof Error ? error.message : 'Change evidence unavailable.', observedAt:Date.now()});
+            evidence.set(task.id, {identity:null, detail:error instanceof ReviewIdentityError ? error.message : 'Change evidence could not be verified. Inspect the original task and checkout in Orca.', observedAt:Date.now()});
           }
         }));
       } catch (error) {
