@@ -49,7 +49,7 @@ interface InboxAPI {
 const pollInterval = 2_000;
 type WorkerMessage = { id: number; text: string };
 
-function workerInbox(pi: InboxAPI, seat: string, file: string) {
+function workerInbox(pi: InboxAPI, seat: string, file: string, endpoint = '/api/inbox') {
   let stop: (() => void) | undefined;
   pi.on('session_start', (_event, ctx) => {
     if (ctx.agent.kind !== 'main' || ctx.sessionManager.getSessionId() !== seat || stop) return;
@@ -69,7 +69,7 @@ function workerInbox(pi: InboxAPI, seat: string, file: string) {
     const idle = () => !delivering && ctx.isIdle() && !ctx.hasPendingMessages();
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
     const post = (order: 'pull' | 'ack', fields: { ready: boolean } | { messageId: number }) =>
-      fetch(`${origin}/api/inbox/${order}`, {
+      fetch(`${origin}${endpoint}/${order}`, {
         method: 'POST', headers, redirect: 'error',
         body: JSON.stringify({ session, cwd: path, ...fields }),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]),
@@ -131,6 +131,10 @@ function workerInbox(pi: InboxAPI, seat: string, file: string) {
 export default function forgeInbox(pi: InboxAPI) {
   const { FORGE_SEAT: seat, FORGE_ROLE: role } = process.env;
   if (!seat) return;
+  if (role === 'orchestrator' && process.env.FORGE_ORCHESTRATOR_CREDENTIALS) {
+    workerInbox(pi, seat, process.env.FORGE_ORCHESTRATOR_CREDENTIALS, '/api/orchestrator/inbox');
+    return;
+  }
   if (role === 'worker') {
     const file = process.env.FORGE_WORKER_CREDENTIALS;
     if (file) workerInbox(pi, seat, file);

@@ -20,6 +20,12 @@ output[data-source="unavailable"] { color:var(--rust); }
 #orchestrator-handoffs { display:grid; gap:.4rem; padding:0; margin:.6rem 0 0; list-style:none; }
 #orchestrator-handoffs:empty { display:none; }
 #orchestrator-handoffs li { border:1px solid var(--line); border-radius:.4rem; padding:.55rem .75rem; overflow-wrap:anywhere; }
+#orchestrator-form { display:grid; gap:.4rem; margin-top:.8rem; }
+#orchestrator-form textarea { width:100%; min-width:0; resize:vertical; padding:.45rem; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:.35rem; font:inherit; }
+#orchestrator-form button { justify-self:start; }
+#orchestrator-instructions { display:grid; gap:.4rem; padding:0; list-style:none; }
+#orchestrator-instructions:empty { display:none; }
+#orchestrator-instructions li { border:1px solid var(--line); border-radius:.4rem; padding:.55rem .75rem; white-space:pre-wrap; overflow-wrap:anywhere; }
 .scope .note { margin:0; }
 .scope select { max-width:100%; padding:.35rem .65rem; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:.4rem; font:inherit; }
 .attention { background:#29281e; border:1px solid #66573a; border-radius:.6rem; padding:.7rem .85rem; margin-bottom:.8rem; }
