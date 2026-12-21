@@ -10,6 +10,7 @@ let busy = false;
 const cards = new Map();
 const districts = new Map();
 const pending = new WeakSet();
+const startingApprovals = new Map();
 const alerts = new Map();
 let instructionRequest;
 let planningRequest;
@@ -137,6 +138,13 @@ function renderOrderActions() {
     ? `New drafts and planning requests go to ${project.label}.`
     : 'Select a project to save a draft or request a plan.';
 }
+function setApprovalLoading(button, loading) {
+  button.disabled = loading;
+  button.textContent = loading ? 'Starting your task…' : 'Approve & dispatch';
+  button.classList.toggle('task-loading', loading);
+  if (loading) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
 function renderOrders(floor) {
   renderOrderActions();
   const { active, queued, limit } = floor.capacity;
@@ -146,13 +154,15 @@ function renderOrders(floor) {
     row.textContent = `${item.label} · Planning request ${item.state}${item.detail ? `: ${item.detail}` : ''}`;
     return row;
   }));
-  const names = { draft:'Awaiting approval', revision:'With planner for revision', queued:'Queued', launching:'Opening worker',
+  const names = { draft:'Awaiting approval', revision:'With planner for revision', queued:'Queued for a worker', launching:'Starting your task…',
     unconfirmed:'Handoff unconfirmed', delegated:'Assigned to worker', reported:'Handoff recorded', closed:'Closed' };
   const present = new Set();
   let visibleOrders = false;
   for (const project of floor.projects) for (const task of project.tasks) {
     const id = keyFor(project.id, task.id);
     present.add(id);
+    const starting = task.state === 'draft' && startingApprovals.get(id) === task.revision;
+    if (!starting) startingApprovals.delete(id);
     const visible = inScope(project);
     visibleOrders ||= visible;
     const history = project.history.filter(event => event.taskId === task.id);
@@ -167,7 +177,7 @@ function renderOrders(floor) {
     const title = document.createElement('h3');
     title.textContent = `${project.label}: ${task.title}`;
     const state = document.createElement('p');
-    state.className = 'badge';
+    state.className = task.state === 'launching' ? 'badge task-loading' : 'badge';
     const delivery = task.state === 'delegated' && task.delivery && task.delivery !== 'handed'
       ? ' · awaiting inbox confirmation' : '';
     state.textContent = `Plan v${task.revision} · ${names[task.state]}${delivery}`;
@@ -200,6 +210,10 @@ function renderOrders(floor) {
       const element = document.createElement('button');
       element.type = 'button';
       element.textContent = label;
+      if (action === 'approve') {
+        element.dataset.approve = '';
+        setApprovalLoading(element, starting);
+      }
       element.addEventListener('click', () => void submitOrder(action, payload, element));
       card.append(element);
     };
@@ -322,7 +336,7 @@ function renderOrders(floor) {
       const note = document.createElement('p');
       note.className = 'note';
       note.textContent = task.state === 'revision' ? 'Open the planner to continue if it is stopped.'
-        : `Inspect ${task.workspace} in Orca before closing. Forge will not retry this launch.`;
+        : `Couldn’t confirm the task started. Check the task workspace (${task.workspace}) before closing. Forge won’t retry automatically.`;
       card.append(note);
     }
     if (history.length || task.outcome) {
@@ -343,17 +357,25 @@ function renderOrders(floor) {
     if (previous) previous.card.replaceWith(card); else $('task-list').append(card);
     orderCards.set(id, {key, card, state:task.state, revision:task.revision});
   }
-  for (const [id, {card}] of orderCards) if (!present.has(id)) { card.remove(); orderCards.delete(id); }
+  for (const [id, {card}] of orderCards) if (!present.has(id)) {
+    card.remove();
+    orderCards.delete(id);
+    startingApprovals.delete(id);
+  }
   $('empty-orders').hidden = visibleOrders;
 }
 async function submitOrder(action, body, button) {
   if (!snapshot?.token || button.disabled) return false;
   const reviewAction = action === 'review' || action === 'review-feedback';
+  const approval = action === 'approve';
   const id = keyFor(body.project, body.id);
-  if (reviewAction && reviewPending.has(id)) return false;
+  if ((reviewAction && reviewPending.has(id)) || (approval && startingApprovals.has(id))) return false;
   pending.add(button);
   if (reviewAction) reviewPending.add(id);
-  button.disabled = true;
+  if (approval) {
+    startingApprovals.set(id, body.revision);
+    setApprovalLoading(button, true);
+  } else button.disabled = true;
   const project = snapshot.projects.find(row => row.id === body.project);
   const feedback = message => {
     if (reviewAction) {
@@ -365,7 +387,8 @@ async function submitOrder(action, body, button) {
   };
   const navigates = action.startsWith('/api/open/');
   feedback(action === 'review' ? 'Requesting review…' : action === 'review-feedback' ? 'Sending findings…'
-    : action === 'approve' ? 'Dispatching with Orca…' : navigates ? 'Asking Orca…' : 'Saving…');
+    : approval ? 'Starting your task…' : navigates ? 'Asking Orca…' : 'Saving…');
+  let accepted = false;
   try {
     const headers = { 'x-forge-token':snapshot.token };
     if (!navigates) headers['Content-Type'] = 'application/json';
@@ -373,11 +396,17 @@ async function submitOrder(action, body, button) {
       method:'POST', headers, body:navigates ? undefined : JSON.stringify(body),
     });
     const result = await response.json();
-    feedback(result.error ?? result.message);
-    if (action === 'review' && response.ok) reviewRequests.delete(id);
-    return response.ok;
+    accepted = response.ok;
+    feedback(approval
+      ? accepted ? 'Task approved. Follow its progress in Orders.'
+        : 'Couldn’t start your task. Recheck Orders before trying again.'
+      : result.error ?? result.message);
+    if (action === 'review' && accepted) reviewRequests.delete(id);
+    return accepted;
   } catch {
-    feedback('Dashboard request unconfirmed. Recheck Orders before sending again.');
+    feedback(approval
+      ? 'Couldn’t confirm the task started. Recheck Orders before trying again.'
+      : 'Dashboard request unconfirmed. Recheck Orders before sending again.');
     return false;
   } finally {
     pending.delete(button);
@@ -386,6 +415,13 @@ async function submitOrder(action, body, button) {
       const card = orderCards.get(id);
       if (card) card.key = null;
       renderOrders(snapshot);
+    } else if (approval) {
+      // Keep an accepted approval locked until a floor update shows the new task state.
+      if (!accepted && startingApprovals.get(id) === body.revision) {
+        startingApprovals.delete(id);
+        const current = orderCards.get(id)?.card.querySelector('[data-approve]');
+        if (current) setApprovalLoading(current, false);
+      }
     } else button.disabled = false;
     renderOrderActions();
   }
