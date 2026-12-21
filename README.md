@@ -42,9 +42,16 @@ Run the project checks from the same directory:
 bun run lint       # TypeScript and browser JavaScript, including inline prototype scripts
 bun run typecheck  # TypeScript, including tests
 bun test           # all Bun tests (also available as bun run test)
+bun run build      # create dist/ without starting the service
 ```
 
-`bun run setup` is an alternative to the frozen install command. The development dependencies are only needed for these checks; the live pilot uses Bun directly as shown above.
+`bun run setup` is an alternative to the frozen install command. CI runs the frozen install and all four commands above on pull requests and pushes to the default branch. The build needs neither Orca nor a local config. It produces `dist/server.js`, dashboard assets and launch dependencies; `dist/` is generated and ignored by Git. Run the distribution with Bun and a local config:
+
+```bash
+bun run dist/server.js "$HOME/.local/state/software-forge/local.json"
+```
+
+The direct `bun run server.ts` workflow remains available. Running either server requires the configured Orca runtime for live operations.
 
 ### Plan → approve → hand off
 
