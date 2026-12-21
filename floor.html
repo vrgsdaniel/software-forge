@@ -13,6 +13,16 @@
     <div><p class="eyebrow">Software Forge / Orca pilot</p><h1>Factory floor</h1></div>
     <output id="connection" role="status">Connecting to Orca…</output>
   </header>
+  <section class="orchestrator" aria-labelledby="orchestrator-heading">
+    <h2 id="orchestrator-heading">Global orchestrator</h2>
+    <p id="orchestrator-status" class="note">Checking orchestrator configuration…</p>
+    <div class="actions"><button id="open-orchestrator" type="button" disabled>Open orchestrator</button></div>
+    <p id="orchestrator-feedback" role="status"></p>
+    <h3>Handoff status</h3>
+    <p class="note">Handoffs across all projects, regardless of the project filter.</p>
+    <ul id="orchestrator-handoffs"></ul>
+    <p id="empty-handoffs" class="note" hidden>No orchestrator handoffs.</p>
+  </section>
   <div class="scope">
     <label for="project-filter">Project</label>
     <select id="project-filter" aria-describedby="project-hint" disabled><option value="">All projects</option></select>
