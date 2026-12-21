@@ -39,13 +39,16 @@ bun install --frozen-lockfile
 Run the project checks from the same directory:
 
 ```bash
-bun run lint       # TypeScript and browser JavaScript, including inline prototype scripts
-bun run typecheck  # TypeScript, including tests
-bun test           # all Bun tests (also available as bun run test)
-bun run build      # create dist/ without starting the service
+bun run lint          # TypeScript and browser JavaScript, including inline prototype scripts
+bun run typecheck     # TypeScript, including tests
+bun test              # isolated application and HTTP integration tests
+bun run build         # create dist/ without starting the service
+bun run smoke:build   # boot dist/server.js with synthetic state; check API and dashboard assets
+bunx playwright install chromium  # local browser install, once
+bun run test:browser  # live dashboard interactions with synthetic API responses
 ```
 
-`bun run setup` is an alternative to the frozen install command. CI runs the frozen install and all four commands above on pull requests and pushes to the default branch. The build needs neither Orca nor a local config. It produces `dist/server.js`, dashboard assets and launch dependencies; `dist/` is generated and ignored by Git. Run the distribution with Bun and a local config:
+`bun run setup` is an alternative to the frozen install command. CI runs the frozen install and every check above (including a Chromium install) on pull requests and pushes to the default branch. The protected `main` branch requires the up-to-date `checks` job, including for administrators; it does not require an approving review. The build needs neither Orca nor a local config. It produces `dist/server.js`, dashboard assets and launch dependencies; `dist/` is generated and ignored by Git. Run the distribution with Bun and a local config:
 
 ```bash
 bun run dist/server.js "$HOME/.local/state/software-forge/local.json"
