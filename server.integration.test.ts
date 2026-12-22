@@ -46,6 +46,7 @@ type Fixture = {
   reviewerToken: string;
   betaToken: string;
   other: string;
+  restart(): Promise<void>;
   request(path: string, body?: object, headers?: Record<string, string>): Promise<Response>;
   dashboard(path: string, body: object, headers?: Record<string, string>): Promise<Response>;
   native(path: string, body: object, token: string, headers?: Record<string, string>): Promise<Response>;
@@ -119,31 +120,35 @@ async function withServer(run: (fixture: Fixture) => Promise<void>): Promise<voi
       db.run('INSERT INTO forge_review_baselines VALUES (?,?,?,?,?)', [taskId, 'alpha', workerPane.worktreeId, checkout, JSON.stringify(baseline)]);
     } finally { db.close(); }
 
-    server = Bun.spawn([process.execPath, join(import.meta.dir, 'server.ts'), configPath], {
-      cwd: import.meta.dir, env:{...process.env, PORT:String(port)}, stdout:'pipe', stderr:'pipe',
-    });
     const request = (path: string, body?: object, headers: Record<string, string> = {}) =>
       fetch(`${origin}${path}`, {method:body === undefined ? 'GET' : 'POST', headers:{...(body === undefined ? {} : {'Content-Type':'application/json'}), ...headers},
         ...(body === undefined ? {} : {body:JSON.stringify(body)})});
-    const deadline = Date.now() + 10_000;
-    let ready = false;
-    while (Date.now() < deadline) {
-      try {
-        const response = await request('/api/floor');
-        if (response.ok) { ready = true; break; }
-      } catch { /* Wait for the child to bind the allocated port. */ }
-      if (server.exitCode !== null) break;
-      // Real child-process readiness cannot use a mocked clock; retry only until its HTTP listener responds.
-      await Bun.sleep(25);
-    }
-    if (!ready) throw new Error(`Synthetic server did not start (exit ${server.exitCode ?? 'pending'})`);
+    let token: string;
+    const restart = async () => {
+      if (server) { server.kill(); await server.exited; }
+      server = Bun.spawn([process.execPath, join(import.meta.dir, 'server.ts'), configPath], {
+        cwd: import.meta.dir, env:{...process.env, PORT:String(port)}, stdout:'pipe', stderr:'pipe',
+      });
+      const deadline = Date.now() + 10_000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        try {
+          const response = await request('/api/floor');
+          if (response.ok) { ready = true; break; }
+        } catch { /* Wait for the child to bind the allocated port. */ }
+        if (server.exitCode !== null) break;
+        // Real child-process readiness cannot use a mocked clock; retry only until its HTTP listener responds.
+        await Bun.sleep(25);
+      }
+      if (!ready) throw new Error(`Synthetic server did not start (exit ${server.exitCode ?? 'pending'})`);
+      token = (await (await request('/api/floor')).json() as {token:string}).token;
+    };
+    await restart();
     const dashboard = (path: string, body: object, headers: Record<string, string> = {}) =>
       request(path, body, {Origin:origin, 'X-Forge-Token':token, ...headers});
     const native = (path: string, body: object, credential: string, headers: Record<string, string> = {}) =>
       request(path, body, {Authorization:`Bearer ${credential}`, ...headers});
-    const floor = await (await request('/api/floor')).json() as {token:string};
-    const token = floor.token;
-    await run({root, checkout, other, dbPath, taskId, origin, workerToken, reviewerToken, betaToken, request, dashboard, native});
+    await run({restart, root, checkout, other, dbPath, taskId, origin, workerToken, reviewerToken, betaToken, request, dashboard, native});
   } finally {
     if (server) { server.kill(); await server.exited; }
     rmSync(root, {recursive:true, force:true});
@@ -176,7 +181,7 @@ test('dashboard rejects foreign host, origin and token; project actions remain s
 });
 
 test('native worker and reviewer credentials bind the exact project, checkout, session, and review evidence', async () => {
-  await withServer(async ({checkout, other, dbPath, taskId, origin, workerToken, reviewerToken, betaToken, native}) => {
+  await withServer(async ({checkout, other, dbPath, taskId, origin, workerToken, reviewerToken, betaToken, native, request, dashboard, restart}) => {
     const worker = {session:workerSession, cwd:checkout};
     const reviewer = {session:reviewerSession, cwd:checkout};
     const db = new Database(dbPath);
@@ -190,7 +195,14 @@ test('native worker and reviewer credentials bind the exact project, checkout, s
       expect(mail.text).toContain(taskId);
       expect((await native('/api/inbox/pull', {...worker, ready:true}, workerToken)).status).toBe(200);
       expect((await native('/api/inbox/ack', {...worker, messageId:mail.id}, workerToken)).status).toBe(200);
+      const oldToken = (await (await request('/api/floor')).json() as {token:string}).token;
+      await restart();
+      expect((await request('/api/floor')).status).toBe(200);
+      expect((await dashboard('/api/tasks/draft', {project:'alpha', title:'Old token', brief:'Must fail'}, {'X-Forge-Token':oldToken})).status).toBe(403);
       expect((await native('/api/inbox/ack', {...worker, messageId:mail.id}, workerToken)).status).toBe(409);
+      const afterRestart = await native('/api/inbox/pull', {...worker, ready:true}, workerToken);
+      expect(afterRestart.status).toBe(200);
+      expect(await afterRestart.json()).toEqual({message:null});
       expect((await native('/api/workers/report', {...worker, taskId, outcome:'Done'}, reviewerToken)).status).toBe(403);
       expect((await native('/api/workers/report', {...reviewer, taskId, outcome:'Done'}, reviewerToken)).status).toBe(409);
       expect((await native('/api/workers/report', {session:betaSession, cwd:other, taskId, outcome:'Done'}, betaToken)).status).toBe(409);
@@ -219,6 +231,12 @@ test('native worker and reviewer credentials bind the exact project, checkout, s
       expect((await native('/api/reviews/report', report, reviewerToken)).status).toBe(200);
       expect((await native('/api/reviews/report', report, reviewerToken)).status).toBe(200);
       expect(reviews.get(taskId, attemptId)).toMatchObject({state:'reported', findings:report.findings});
+      await restart();
+      expect((await native('/api/reviews/report', report, reviewerToken)).status).toBe(200);
+      expect(reviews.get(taskId, attemptId)).toMatchObject({state:'reported', findings:report.findings});
+      const reviewerAfterRestart = await native('/api/inbox/pull', {...reviewer, ready:true}, reviewerToken);
+      expect(reviewerAfterRestart.status).toBe(200);
+      expect(await reviewerAfterRestart.json()).toEqual({message:null});
       writeFileSync(join(checkout, 'tracked.txt'), 'changed since review\n');
       expect((await native('/api/reviews/report', {...report, findings:'Different finding'}, reviewerToken)).status).toBe(409);
       expect(reviews.get(taskId, attemptId)).toMatchObject({state:'stale', findings:report.findings});
