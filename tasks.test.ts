@@ -40,6 +40,11 @@ test('capacity queues new tasks and follow-ups reuse the session and worktree wi
   queue.finish(first, worker);
   expect(db.query<{text:string}, [string]>('SELECT text FROM forge_mail WHERE seat=?').get(first)?.text)
     .toContain(`forge_worker_report with taskId ${first}`);
+  const instructions = db.query<{text:string}, [string]>('SELECT text FROM forge_mail WHERE seat=?').get(first)?.text;
+  expect(instructions).toContain('configured native omp subagents');
+  expect(instructions).toContain('Keep concurrent delegates read-only and serialize writes');
+  expect(instructions).toContain('Wait for all delegated work to settle');
+  expect(instructions).toContain('Self-review is not the independent Forge acceptance review.');
   expect(queue.approve(second, 1)).toBe(true);
   expect(floorQueue(db, ready, 1).claim(ready)).toBeNull();
   expect(floor.capacity()).toEqual({active:1, queued:1, limit:1});
